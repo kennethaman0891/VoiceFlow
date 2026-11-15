@@ -205,12 +205,16 @@ final class MeetingSummaryGenerator {
 final class OllamaClient: @unchecked Sendable {
     static let shared = OllamaClient()
 
-    private let baseURL = ProcessInfo.processInfo.environment["OLLAMA_HOST"] ?? "http://localhost:11434"
-
     private init() {}
 
     func generate(model: String, prompt: String, text: String) async throws -> String {
-        let url = URL(string: "\(baseURL)/api/generate")!
+        guard let baseURL = OutboundPolicy.loopbackServiceURL(
+            raw: ProcessInfo.processInfo.environment["OLLAMA_HOST"],
+            fallback: "http://127.0.0.1:11434"
+        ) else {
+            throw OllamaError.untrustedHost
+        }
+        let url = baseURL.appendingPathComponent("api/generate")
         let body: [String: Any] = [
             "model": model,
             "prompt": prompt,
@@ -242,11 +246,13 @@ final class OllamaClient: @unchecked Sendable {
 enum OllamaError: Error, LocalizedError {
     case requestFailed
     case invalidResponse
+    case untrustedHost
 
     var errorDescription: String? {
         switch self {
         case .requestFailed: return "Ollama request failed"
         case .invalidResponse: return "Invalid response from Ollama"
+        case .untrustedHost: return "Ollama is only contacted on this Mac. Refusing a non-local host."
         }
     }
 }

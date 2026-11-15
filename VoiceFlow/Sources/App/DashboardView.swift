@@ -199,8 +199,14 @@ struct DashboardView: View {
                 .foregroundStyle(.secondary)
 
             Toggle("Paste into the focused field", isOn: $settings.autoPasteEnabled)
+            Text("Password fields are skipped. If you switch apps during a take, the text stays in history and is not pasted.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             Toggle("Sound when recording starts and finishes", isOn: $settings.soundFeedbackEnabled)
             Toggle("Save each take in history", isOn: $settings.historyEnabled)
+            Text("Saved takes stay in a private file on this Mac, not in synced settings.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             Picker("Cleanup", selection: $settings.cleanupMode) {
                 Text(CleanupMode.none.rawValue).tag(CleanupMode.none)

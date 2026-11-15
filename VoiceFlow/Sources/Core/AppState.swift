@@ -64,9 +64,11 @@ public final class AppState: ObservableObject {
     public var onCancelHook: (() -> Void)?
 
     private let defaults: UserDefaults
+    private let historyStore: TranscriptHistoryStore
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, historyDirectory: URL? = nil) {
         self.defaults = defaults
+        self.historyStore = TranscriptHistoryStore(directory: historyDirectory)
         self.hardwareProfile = HardwareProfiler.profile()
         loadHistory()
     }
@@ -193,24 +195,28 @@ public final class AppState: ObservableObject {
 
     public func clearHistory() {
         transcriptionHistory.removeAll()
+        historyStore.destroy()
         defaults.removeObject(forKey: Self.historyStorageKey)
     }
 
     public func loadHistory() {
+        if let stored = historyStore.load() {
+            transcriptionHistory = stored
+            defaults.removeObject(forKey: Self.historyStorageKey)
+            return
+        }
         guard let data = defaults.data(forKey: Self.historyStorageKey) else { return }
         do {
             transcriptionHistory = try JSONDecoder().decode([TranscriptionEntry].self, from: data)
+            historyStore.save(transcriptionHistory)
+            defaults.removeObject(forKey: Self.historyStorageKey)
         } catch {
             transcriptionHistory = []
         }
     }
 
     private func persistHistory() {
-        do {
-            let data = try JSONEncoder().encode(transcriptionHistory)
-            defaults.set(data, forKey: Self.historyStorageKey)
-        } catch {
-            // Persistence is best-effort
-        }
+        historyStore.save(transcriptionHistory)
+        defaults.removeObject(forKey: Self.historyStorageKey)
     }
 }

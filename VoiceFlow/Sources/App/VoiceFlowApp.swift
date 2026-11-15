@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension Notification.Name {
+    static let voiceflowOpenDashboard = Notification.Name("voiceflowOpenDashboard")
+}
+
 struct VoiceFlowApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var appState: AppState
@@ -71,13 +75,16 @@ struct VoiceFlowApp: App {
             },
             onCancel: {
                 Task { @MainActor in await coordinatorRef.cancelRecording() }
+            },
+            onOpen: {
+                NotificationCenter.default.post(name: .voiceflowOpenDashboard, object: nil)
             }
         )
 
         // Wire transcription ready to text paster (non-destructive auto-paste)
-        coordinator.onTranscriptionReady = { [weak textPaster] text in
+        coordinator.onTranscriptionReady = { [weak textPaster] text, targetPID in
             Task { @MainActor in
-                _ = await textPaster?.paste(text)
+                _ = await textPaster?.paste(text, expectedTargetPID: targetPID)
             }
         }
 
@@ -101,13 +108,6 @@ struct VoiceFlowApp: App {
                 .task { await coordinator.bootstrap() }
         }
         .menuBarExtraStyle(.window)
-
-        Settings {
-            DashboardView()
-                .environmentObject(appState)
-                .environmentObject(settings)
-                .environmentObject(coordinator)
-        }
 
         Window("Dashboard", id: "dashboard") {
             DashboardView()
@@ -165,6 +165,10 @@ struct MenuBarStatusLabel: View {
         Image(systemName: iconName)
             .task {
                 guard CommandLine.arguments.contains("--dashboard") else { return }
+                openWindow(id: "dashboard")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .voiceflowOpenDashboard)) { _ in
                 openWindow(id: "dashboard")
                 NSApp.activate(ignoringOtherApps: true)
             }
@@ -251,8 +255,8 @@ struct MenuBarPanelView: View {
             Divider()
 
             Button("Settings…") {
+                openWindow(id: "dashboard")
                 NSApp.activate(ignoringOtherApps: true)
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
             }
 
             Button("Quit VoiceFlow") {

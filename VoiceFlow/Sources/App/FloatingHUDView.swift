@@ -7,20 +7,24 @@ public struct FloatingHUDView: View {
     @ObservedObject var appState: AppState
     var onToggle: () -> Void
     var onCancel: () -> Void
+    var onOpen: () -> Void
 
     @State private var isStopHovered: Bool = false
     @State private var isCancelHovered: Bool = false
+    @State private var isOpenHovered: Bool = false
     @State private var isDragHovered: Bool = false
     @State private var isCaretVisible: Bool = true
 
     public init(
         appState: AppState,
         onToggle: @escaping () -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onOpen: @escaping () -> Void = {}
     ) {
         self.appState = appState
         self.onToggle = onToggle
         self.onCancel = onCancel
+        self.onOpen = onOpen
     }
 
     private var isExpanded: Bool {
@@ -189,6 +193,23 @@ public struct FloatingHUDView: View {
                 }
 
                 Spacer(minLength: 4)
+
+                if !appState.isRecording {
+                    Button(action: onOpen) {
+                        Image(systemName: "macwindow")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(isOpenHovered ? .white : .white.opacity(0.75))
+                            .frame(width: 24, height: 24)
+                            .background(
+                                Circle()
+                                    .fill(isOpenHovered ? Color.white.opacity(0.18) : Color.white.opacity(0.08))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { isOpenHovered = $0 }
+                    .help("Open dashboard")
+                    .accessibilityLabel("Open dashboard")
+                }
 
                 // 4. Actions: Stop & Cancel Buttons
                 if appState.isRecording {

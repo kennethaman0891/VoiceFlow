@@ -53,7 +53,8 @@ public final class FloatingHUDController: ObservableObject {
     public func configure(
         appState: AppState,
         onToggle: @escaping () -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onOpen: @escaping () -> Void = {}
     ) {
         self.appState = appState
         cancellables.removeAll()
@@ -64,7 +65,8 @@ public final class FloatingHUDController: ObservableObject {
         let hudView = FloatingHUDView(
             appState: appState,
             onToggle: onToggle,
-            onCancel: onCancel
+            onCancel: onCancel,
+            onOpen: onOpen
         )
 
         let hostingView = NSHostingView(rootView: hudView)

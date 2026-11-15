@@ -8,6 +8,7 @@ enum ModelManagerError: LocalizedError {
     case incompleteFile(path: String, size: Int64)
     case downloadFailed(String)
     case checksumMismatch(expected: String, actual: String)
+    case untrustedURL(String)
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum ModelManagerError: LocalizedError {
             return "Model download failed: \(detail)"
         case .checksumMismatch(let expected, let actual):
             return "Model checksum verification failed. Expected: \(expected), Got: \(actual)"
+        case .untrustedURL:
+            return "Model download URL is not on the trusted Hugging Face host."
         }
     }
 }
@@ -276,10 +279,18 @@ final class ModelManager: NSObject, @unchecked Sendable {
 
         let remoteURL: URL
         if let catalogInfo = catalogInfo {
-            remoteURL = URL(string: catalogInfo.url)!
+            guard let catalogURL = URL(string: catalogInfo.url) else {
+                throw ModelManagerError.untrustedURL(catalogInfo.url)
+            }
+            remoteURL = catalogURL
         } else {
-            // Fallback for unknown models
-            remoteURL = URL(string: "\(name).bin", relativeTo: Self.modelsBaseURL)!
+            guard let fallbackURL = URL(string: "\(name).bin", relativeTo: Self.modelsBaseURL)?.absoluteURL else {
+                throw ModelManagerError.untrustedURL(name)
+            }
+            remoteURL = fallbackURL
+        }
+        guard OutboundPolicy.isTrustedModelURL(remoteURL) else {
+            throw ModelManagerError.untrustedURL(remoteURL.absoluteString)
         }
         let destination = localModelURL(for: name)
 
@@ -395,6 +406,19 @@ extension ModelManager: URLSessionDownloadDelegate {
             finishRecord(record, task: downloadTask)
             record.takeContinuation()?.resume(throwing: error)
         }
+    }
+
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let url = request.url, OutboundPolicy.allowsModelRedirect(to: url) else {
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 
     func urlSession(_ session: URLSession,

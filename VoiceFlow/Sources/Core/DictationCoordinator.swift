@@ -18,7 +18,7 @@ final class DictationCoordinator: ObservableObject {
 
     @Published private(set) var lastRawTranscription: String?
     @Published private(set) var loadedModelID: String?
-    var onTranscriptionReady: ((String) -> Void)?
+    var onTranscriptionReady: ((String, pid_t?) -> Void)?
     var onHandsFreeChanged: ((Bool) -> Void)?
     var onHotkeyBindingChange: ((KeyChord) -> Void)?
 
@@ -37,6 +37,8 @@ final class DictationCoordinator: ObservableObject {
 
     private var tickerTask: Task<Void, Never>?
     private var recordingStartedAt: Date?
+    /// App that was focused when this take started. Paste is refused if it changes.
+    private var recordingTargetPID: pid_t?
     private var loadGeneration = 0
 
     private final class WeakMainActorRef<Object: AnyObject>: @unchecked Sendable {
@@ -200,6 +202,7 @@ final class DictationCoordinator: ObservableObject {
         }
 
         recordingStartedAt = Date()
+        recordingTargetPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         startTicker()
         onHandsFreeChanged?(appState.isHandsFree)
         if settings.soundFeedbackEnabled {
@@ -242,6 +245,7 @@ final class DictationCoordinator: ObservableObject {
         tickerTask = nil
         audio.stopAndReturnSamples()
         recordingStartedAt = nil
+        recordingTargetPID = nil
         appState.cancelDictation()
         onHandsFreeChanged?(false)
     }
@@ -249,6 +253,8 @@ final class DictationCoordinator: ObservableObject {
     public func finishRecording(trailingSilenceSeconds: Double = 0.0) async {
         tickerTask?.cancel()
         tickerTask = nil
+        let targetPID = recordingTargetPID
+        recordingTargetPID = nil
 
         let samples = audio.stopAndReturnSamples(truncateSilenceSeconds: trailingSilenceSeconds)
         let duration = recordingStartedAt.map { Date().timeIntervalSince($0) } ?? 0
@@ -281,9 +287,11 @@ final class DictationCoordinator: ObservableObject {
                 samples: samples,
                 languageCode: language == SpeechModelCatalog.automaticLanguage ? nil : language
             )
-            let cleaned = TextPostProcessor.process(
-                rawText,
-                removeFillers: settings.cleanupMode != .none
+            let cleaned = TranscriptTextPolicy.sanitize(
+                TextPostProcessor.process(
+                    rawText,
+                    removeFillers: settings.cleanupMode != .none
+                )
             )
 
             lastRawTranscription = rawText
@@ -302,7 +310,7 @@ final class DictationCoordinator: ObservableObject {
             }
 
             if settings.autoPasteEnabled {
-                onTranscriptionReady?(cleaned)
+                onTranscriptionReady?(cleaned, targetPID)
             }
         } catch {
             lastRawTranscription = nil
