@@ -12,6 +12,7 @@ Response:
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import uuid
 from pathlib import Path
@@ -106,12 +107,24 @@ def validate_file(file: UploadFile) -> None:
             detail=f"MIME type '{content_type}' not allowed. Allowed: {', '.join(sorted(ALLOWED_MIME_TYPES))}"
         )
 
+def validate_language(language: Optional[str]) -> None:
+    """Accept a short BCP-47-ish code and nothing that could be a path or prompt."""
+    if language is None:
+        return
+    if not isinstance(language, str) or not re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?", language):
+        raise HTTPException(status_code=400, detail="Invalid language code")
+
+
+def validate_chunk_length(chunk_length: float) -> None:
+    if not isinstance(chunk_length, (int, float)) or not 1.0 <= float(chunk_length) <= 30.0:
+        raise HTTPException(status_code=400, detail="Chunk length must be between 1 and 30 seconds")
+
+
 def sanitize_filename(filename: str) -> str:
     """Sanitize filename to prevent path traversal."""
     # Keep only the basename
     name = Path(filename).name
     # Remove any non-alphanumeric chars except . _ -
-    import re
     name = re.sub(r'[^a-zA-Z0-9._-]', '_', name)
     # Limit length
     if len(name) > 255:
@@ -152,10 +165,7 @@ async def transcribe(
     if not 0.0 <= temperature <= 1.0:
         raise HTTPException(status_code=400, detail="Temperature must be between 0.0 and 1.0")
 
-    # Validate language if provided
-    if language is not None:
-        if not isinstance(language, str) or len(language) > 10:
-            raise HTTPException(status_code=400, detail="Invalid language code")
+    validate_language(language)
 
     # Read file with size limit
     content = await file.read()
@@ -227,6 +237,8 @@ async def transcribe_streaming(
     valid_models = {"tiny", "base", "small", "medium", "large-v3", "large-v2", "large-v1"}
     if model not in valid_models:
         raise HTTPException(status_code=400, detail=f"Invalid model. Choose from: {', '.join(sorted(valid_models))}")
+    validate_language(language)
+    validate_chunk_length(chunk_length)
 
     # Read file with size limit
     content = await file.read()
@@ -274,4 +286,6 @@ async def transcribe_streaming(
             pass
 
 if __name__ == "__main__":
-    uvicorn.run("app:app", host="0.0.0.0", port=8080, log_level="info")
+    # Direct runs stay on loopback. The container command listens on 0.0.0.0
+    # and docker-compose publishes that port only on 127.0.0.1.
+    uvicorn.run("app:app", host="127.0.0.1", port=8080, log_level="info")
