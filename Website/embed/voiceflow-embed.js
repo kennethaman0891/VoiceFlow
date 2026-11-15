@@ -87,9 +87,15 @@
   // Origin validation & postMessage security
   // ---------------------------------------------------------------------------
   function isAllowedOrigin(origin) {
-    if (!CFG.allowedOrigins || CFG.allowedOrigins.length === 0) return true;
-    if (CFG.allowedOrigins.includes('*')) return true;
+    if (!origin || origin === 'null') return false;
+    var own = [];
+    try { own.push(window.location.origin); } catch (e) {}
+    if (typeof SCRIPT_ORIGIN === 'string' && SCRIPT_ORIGIN) own.push(SCRIPT_ORIGIN);
+    if (!CFG.allowedOrigins || CFG.allowedOrigins.length === 0) {
+      return own.indexOf(origin) !== -1;
+    }
     return CFG.allowedOrigins.some(function (allowed) {
+      if (allowed === '*') return false;
       try {
         if (allowed instanceof RegExp) return allowed.test(origin);
         return new URL(allowed).origin === new URL(origin).origin;
@@ -575,6 +581,7 @@
   // postMessage handler with origin validation (for iframe communication)
   // ---------------------------------------------------------------------------
   function handleMessage(event) {
+    if (event.source !== window && event.source !== window.parent) return;
     if (!isAllowedOrigin(event.origin)) return;
     var data = event.data;
     if (!data || data.type !== 'voiceflow') return;
@@ -612,7 +619,7 @@
 
   function notifyParentReady() {
     if (window !== window.parent && originValidation && originValidation.valid && !originValidation.sameOrigin) {
-      window.parent.postMessage({ type: 'voiceflow', action: 'ready', origin: window.location.origin }, '*');
+      window.parent.postMessage({ type: 'voiceflow', action: 'ready', origin: window.location.origin }, originValidation.parentOrigin);
     }
   }
 
