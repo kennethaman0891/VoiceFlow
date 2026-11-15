@@ -17,6 +17,8 @@ interface DesktopSettingsState {
   autoPaste: boolean;
   whisperModel: string;
   cleanupModel: string;
+  punctuation: boolean;
+  replacements: Array<{ from: string; to: string }>;
   showMicWidget: boolean;
   silenceTimeoutMs: number;
   doubleClickEnabled: boolean;
@@ -43,6 +45,8 @@ export default function DesktopApp() {
     autoPaste: true,
     whisperModel: 'base',
     cleanupModel: 'off',
+    punctuation: true,
+    replacements: [{ from: 'ghost pepper', to: 'Ghost Pepper' }],
     showMicWidget: true,
     silenceTimeoutMs: 2000,
     doubleClickEnabled: true,
@@ -66,6 +70,8 @@ export default function DesktopApp() {
             autoPaste: saved.auto_paste ?? prev.autoPaste,
             whisperModel: saved.whisper_model || prev.whisperModel,
             cleanupModel: saved.cleanup_model || prev.cleanupModel,
+            punctuation: saved.punctuation ?? prev.punctuation,
+            replacements: Array.isArray(saved.replacements) ? saved.replacements : prev.replacements,
             showMicWidget: saved.show_mic_widget ?? prev.showMicWidget,
             silenceTimeoutMs: saved.silence_timeout_ms ?? prev.silenceTimeoutMs,
             doubleClickEnabled: saved.double_click_enabled ?? prev.doubleClickEnabled,
@@ -103,10 +109,16 @@ export default function DesktopApp() {
       setStatus(event.payload as AppStatus);
     });
 
+    invoke<string[]>('get_history')
+      .then((items) => {
+        if (Array.isArray(items)) setTranscript(items);
+      })
+      .catch(console.error);
+
     const unlistenTranscript = listen('transcript', (event: any) => {
       const text = event.payload as string;
       if (text && text.trim()) {
-        setTranscript((prev) => [text, ...prev]);
+        setTranscript((prev) => (prev[0] === text ? prev : [text, ...prev]));
       }
     });
 
@@ -154,6 +166,8 @@ export default function DesktopApp() {
           output_device: nextSettings.outputDevice === 'Default' ? null : nextSettings.outputDevice,
           whisper_model: nextSettings.whisperModel,
           cleanup_model: nextSettings.cleanupModel,
+          punctuation: nextSettings.punctuation,
+          replacements: nextSettings.replacements,
           silence_timeout_ms: nextSettings.silenceTimeoutMs,
           double_click_enabled: nextSettings.doubleClickEnabled,
           transcribe_shortcut: nextSettings.transcribeShortcut,
@@ -259,7 +273,10 @@ export default function DesktopApp() {
           {activeTab === 'history' && (
             <HistoryView
               transcript={transcript}
-              onClearHistory={() => setTranscript([])}
+              onClearHistory={() => {
+                setTranscript([]);
+                invoke('clear_history').catch(console.error);
+              }}
             />
           )}
 

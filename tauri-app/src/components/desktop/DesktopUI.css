@@ -720,6 +720,29 @@ input:checked + .toggle-slider:before {
   background-color: var(--df-accent-pink-hover);
 }
 
+.replacement-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 12px;
+}
+
+.replacement-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--df-bg-control);
+  color: var(--df-text-main);
+  border: 1px solid var(--df-border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.replacement-arrow {
+  color: var(--df-text-muted);
+  font-size: 13px;
+}
+
 /* History View Styles */
 .history-toolbar {
   display: flex;

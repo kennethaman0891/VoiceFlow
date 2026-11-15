@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import FloatingHUD from './components/FloatingHUD';
@@ -14,6 +14,8 @@ function OverlayApp() {
   const [shortcut, setShortcut] = useState('Left Option + Space');
   const [notice, setNotice] = useState<string | null>(null);
   const [captureWarning, setCaptureWarning] = useState('');
+  const statusRef = useRef<AppStatus>('idle');
+  statusRef.current = status;
 
   useEffect(() => {
     let noticeTimer: number | null = null;
@@ -29,6 +31,7 @@ function OverlayApp() {
 
     const unlistenStatus = listenSafe<AppStatus>('status', (event) => {
       const next = event.payload;
+      statusRef.current = next;
       setStatus(next);
       if (next !== 'error') {
         setErrorMessage('');
@@ -44,14 +47,11 @@ function OverlayApp() {
       if (next === 'idle') {
         setCaptureWarning('');
       }
-      if (next === 'idle') {
-        window.setTimeout(() => setLiveTranscript(''), 2000);
-      }
     });
 
     const unlistenNotice = listenSafe<{ kind?: string }>('overlay_notice', (event) => {
       const kind = event.payload?.kind;
-      if (kind === 'no_sound' || kind === 'copied') showNotice(kind);
+      if (kind === 'no_sound' || kind === 'copied' || kind === 'accessibility') showNotice(kind);
     });
 
     const unlistenTranscript = listenSafe<string>('transcript', (event) => {
@@ -63,6 +63,8 @@ function OverlayApp() {
     });
 
     const unlistenPartial = listenSafe<string>('partial_transcript', (event) => {
+      const current = statusRef.current;
+      if (current !== 'recording' && current !== 'hands_free') return;
       const text = typeof event.payload === 'string' ? event.payload : '';
       if (text) {
         setLiveTranscript(text);

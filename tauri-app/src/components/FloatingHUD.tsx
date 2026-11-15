@@ -154,6 +154,7 @@ export default function FloatingHUD({
 
   const [seconds, setSeconds] = useState(0);
   const textCapRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const dragged = useRef(false);
 
@@ -174,6 +175,12 @@ export default function FloatingHUD({
     if (!cap || !pinnedRef.current) return;
     cap.scrollTop = cap.scrollHeight;
   }, [liveTranscript, open]);
+
+  useEffect(() => {
+    const card = cardRef.current;
+    const wanted = open && card ? Math.min(320, Math.max(140, card.offsetHeight + 12)) : 140;
+    invoke('set_overlay_height', { height: wanted }).catch(() => {});
+  }, [liveTranscript, open, posture, warning]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -279,7 +286,10 @@ export default function FloatingHUD({
   let center: React.ReactNode;
   let right: React.ReactNode;
 
-  if (posture === 'idle') {
+  if (notice === 'accessibility' && posture === 'idle') {
+    center = <span className="vf-label">Allow Accessibility to double-tap Option</span>;
+    right = null;
+  } else if (posture === 'idle') {
     center = (
       <>
         <span className="vf-bars breath" aria-hidden="true">
@@ -360,7 +370,7 @@ export default function FloatingHUD({
     posture,
     open ? 'open' : '',
     working && !open ? 'working' : '',
-    posture === 'pasted' || posture === 'no_sound' || posture === 'copied' ? 'toast' : '',
+    posture === 'pasted' || posture === 'no_sound' || posture === 'copied' || notice === 'accessibility' ? 'toast' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -369,6 +379,7 @@ export default function FloatingHUD({
     <div className="voice-hud-root">
       <div
         className={cardClass}
+        ref={cardRef}
         role="status"
         aria-live="polite"
         aria-label="VoiceFlow dictation"

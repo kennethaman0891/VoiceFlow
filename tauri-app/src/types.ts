@@ -49,6 +49,8 @@ export interface AppSettings {
   output_device?: string;
   whisper_model: string;
   cleanup_model: string;
+  punctuation?: boolean;
+  replacements?: Array<{ from: string; to: string }>;
   silence_timeout_ms: number;
   double_click_enabled: boolean;
   transcribe_shortcut?: string;

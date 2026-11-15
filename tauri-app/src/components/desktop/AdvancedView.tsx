@@ -8,6 +8,8 @@ interface AdvancedViewProps {
     autoPaste: boolean;
     showMicWidget: boolean;
     cleanupModel: string;
+    punctuation: boolean;
+    replacements: Array<{ from: string; to: string }>;
   };
   onChange: (key: string, value: any) => void;
   onResetKey: (key: string) => void;
@@ -100,7 +102,7 @@ export default function AdvancedView({
         <div className="settings-card">
           <SettingRow
             label="Filler Word Stripping"
-            tooltip="Removes hesitation fillers such as 'um', 'uh', and 'like' while retaining spoken meaning."
+            tooltip="Removes hesitation fillers such as um, uh, and hmm. Words like 'like' and 'so' stay."
             showReset={false}
           >
             <label className="toggle-switch">
@@ -121,12 +123,67 @@ export default function AdvancedView({
             <label className="toggle-switch">
               <input
                 type="checkbox"
-                defaultChecked={true}
-                disabled={true}
+                checked={settings.punctuation}
+                onChange={(e) => onChange('punctuation', e.target.checked)}
               />
               <span className="toggle-slider" />
             </label>
           </SettingRow>
+
+          <SettingRow
+            label="Phrases"
+            tooltip="When a phrase is heard, it is written exactly as the replacement. ghost pepper becomes Ghost Pepper. A one-letter miss of a longer word can match too."
+            showReset={false}
+          >
+            <button
+              type="button"
+              className="action-btn-sm"
+              onClick={() =>
+                onChange('replacements', [...settings.replacements, { from: '', to: '' }])
+              }
+            >
+              Add
+            </button>
+          </SettingRow>
+          {settings.replacements.map((row, index) => (
+            <div className="replacement-row" key={index}>
+              <input
+                className="replacement-input"
+                value={row.from}
+                placeholder="heard"
+                aria-label="Heard phrase"
+                onChange={(e) => {
+                  const next = settings.replacements.slice();
+                  next[index] = { ...row, from: e.target.value };
+                  onChange('replacements', next);
+                }}
+              />
+              <span className="replacement-arrow" aria-hidden="true">→</span>
+              <input
+                className="replacement-input"
+                value={row.to}
+                placeholder="written"
+                aria-label="Written phrase"
+                onChange={(e) => {
+                  const next = settings.replacements.slice();
+                  next[index] = { ...row, to: e.target.value };
+                  onChange('replacements', next);
+                }}
+              />
+              <button
+                type="button"
+                className="action-btn-sm"
+                onClick={() =>
+                  onChange(
+                    'replacements',
+                    settings.replacements.filter((_, item) => item !== index),
+                  )
+                }
+              >
+                Remove
+              </button>
+            </div>
+          ))}
         </div>
       </section>
     </div>
