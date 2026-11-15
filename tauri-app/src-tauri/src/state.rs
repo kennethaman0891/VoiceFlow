@@ -1,3 +1,4 @@
+use crate::speech::{default_replacements, Replacement};
 use crossbeam_channel::{Receiver, Sender};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,12 @@ pub struct AppSettings {
     pub whisper_model: String,
     #[serde(default = "default_cleanup_model")]
     pub cleanup_model: String,
+    /// Sentence capitals, spoken punctuation, and a terminal period.
+    #[serde(default = "default_punctuation")]
+    pub punctuation: bool,
+    /// Spoken phrase → exact spelling. Longest phrase wins.
+    #[serde(default = "default_replacements")]
+    pub replacements: Vec<Replacement>,
     #[serde(default = "default_silence_timeout_ms")]
     pub silence_timeout_ms: u64,
     #[serde(default = "default_double_click_enabled")]
@@ -56,6 +63,8 @@ impl Default for AppSettings {
             output_device: None,
             whisper_model: default_whisper_model(),
             cleanup_model: default_cleanup_model(),
+            punctuation: default_punctuation(),
+            replacements: default_replacements(),
             silence_timeout_ms: default_silence_timeout_ms(),
             double_click_enabled: default_double_click_enabled(),
             transcribe_shortcut: default_transcribe_shortcut(),
@@ -92,6 +101,9 @@ fn default_whisper_model() -> String {
 }
 fn default_cleanup_model() -> String {
     "off".to_string()
+}
+fn default_punctuation() -> bool {
+    true
 }
 fn default_silence_timeout_ms() -> u64 {
     2000

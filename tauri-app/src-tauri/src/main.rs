@@ -1,6 +1,7 @@
 mod audio;
 mod cleanup;
 mod hardware;
+mod history;
 mod input;
 mod model;
 mod overlay;
@@ -16,7 +17,8 @@ use input::coordinator::{HotkeyAction, KeyEdge, ShortcutCoordinator};
 use input::hotkey::{HotkeyManager, ShortcutState};
 use input::paster::{frontmost_pid, next_target, Paster};
 use model::manager::ModelManager;
-use speech::{polish_transcript, WhisperEngine};
+use speech::dictation_text::{preview_split, PolishOptions};
+use speech::{polish_with, WhisperEngine};
 use state::{with_state, AppSettings, AppStatus};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -362,8 +364,21 @@ fn start_capture(app: &tauri::AppHandle, hands_free: bool) -> Result<(), String>
                 VadEvent::InitialTimeout if hands.load(Ordering::SeqCst) => {
                     let app_stop = app_vad.clone();
                     tauri::async_runtime::spawn(async move {
-                        let action =
-                            with_app_data(|d| d.coordinator.lock().unwrap().on_silence_cancel());
+                        let enough = with_app_data(|d| {
+                            d.recorder
+                                .as_ref()
+                                .map(|recorder| recorder.captured_len())
+                                .unwrap_or(0)
+                                >= 4_800
+                        });
+                        let action = with_app_data(|d| {
+                            let mut coordinator = d.coordinator.lock().unwrap();
+                            if enough {
+                                coordinator.on_silence_stop()
+                            } else {
+                                coordinator.on_silence_cancel()
+                            }
+                        });
                         apply_action(&app_stop, action);
                     });
                 }
@@ -488,7 +503,7 @@ fn stop_capture(app: &tauri::AppHandle, transcribe: bool) {
 
         match outcome {
             Ok(text) => {
-                let polished = polish_transcript(&text);
+                let polished = polish_current(&text);
                 if polished.trim().is_empty() {
                     let _ = app_job.emit(
                         "overlay_notice",
@@ -496,6 +511,7 @@ fn stop_capture(app: &tauri::AppHandle, transcribe: bool) {
                     );
                     emit_status(&app_job, AppStatus::Idle);
                 } else {
+                    history::append_text(&polished);
                     let _ = app_job.emit("transcript", polished.clone());
                     let mut hold = Duration::from_millis(1_200);
                     if auto_paste {
@@ -698,13 +714,38 @@ fn cancel_recording(app: tauri::AppHandle) -> Result<String, String> {
     Ok("cancelled".into())
 }
 
-/// While the mic is open, turn the buffer into words so the Handy sheet is not blank.
+fn polish_current(raw: &str) -> String {
+    let (remove_fillers, punctuation, replacements) = with_state(|state| {
+        let settings = state.settings.lock().unwrap();
+        (
+            settings.cleanup_model == "fillers",
+            settings.punctuation,
+            settings.replacements.clone(),
+        )
+    });
+    polish_with(
+        raw,
+        PolishOptions {
+            remove_fillers,
+            punctuation,
+            replacements: &replacements,
+        },
+    )
+}
+
+/// While the mic is open, decode enough of the buffer that the sheet can show
+/// the whole take. The tail stays short. Earlier audio is folded into a prefix
+/// and is not thrown away. The final commit still transcribes the full buffer.
 fn spawn_live_transcript(app: &tauri::AppHandle, session_id: u64) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut last_len = 0usize;
         let mut checks = 0u32;
         let mut warned = false;
+        let mut prefix_raw = String::new();
+        let mut prefix_end = 0usize;
+        const TAIL_CAP: usize = 16_000 * 12;
+        const PREFIX_STEP: usize = 16_000 * 2;
         loop {
             tokio::time::sleep(Duration::from_millis(280)).await;
             if current_session() != session_id {
@@ -719,18 +760,12 @@ fn spawn_live_transcript(app: &tauri::AppHandle, session_id: u64) {
                     .map(|recorder| recorder.is_recording())
                     .unwrap_or(false);
                 let peak = d.recorder.as_ref().map(|recorder| recorder.peak()).unwrap_or(0.0);
-                let total = d
-                    .recorder
-                    .as_ref()
-                    .map(|recorder| recorder.captured_len())
-                    .unwrap_or(0);
-                // The last five seconds is enough for the sheet. The full take
-                // is transcribed once, when the user pauses or releases the key.
                 let samples = d
                     .recorder
                     .as_ref()
-                    .map(|recorder| recorder.snapshot_tail(16_000 * 5))
+                    .map(|recorder| recorder.snapshot())
                     .unwrap_or_default();
+                let total = samples.len();
                 (
                     recording,
                     samples,
@@ -764,34 +799,71 @@ fn spawn_live_transcript(app: &tauri::AppHandle, session_id: u64) {
             let Some(engine) = engine else {
                 continue;
             };
-            // A final pass needs this lock. Skip the preview rather than make
-            // the user wait through two full decodes.
-            if engine.try_lock().is_err() {
-                continue;
-            }
-            last_len = total;
-            let window = samples;
+            let (next_prefix_end, tail_start) =
+                preview_split(total, prefix_end, TAIL_CAP, PREFIX_STEP);
+            let prefix_in = prefix_raw.clone();
+            let prefix_end_in = prefix_end;
             let lang = language.clone();
             let work = tokio::task::spawn_blocking(move || {
                 let guard = match engine.try_lock() {
                     Ok(guard) => guard,
-                    Err(_) => return String::new(),
+                    Err(_) => return None,
                 };
-                guard
-                    .transcribe_partial(&window, threads, &lang)
-                    .map(|text| polish_transcript(&text))
-                    .unwrap_or_default()
+                let mut prefix = prefix_in;
+                if next_prefix_end > prefix_end_in && next_prefix_end <= samples.len() {
+                    match guard.transcribe(&samples[prefix_end_in..next_prefix_end], threads, &lang)
+                    {
+                        Ok(piece) if !piece.trim().is_empty() => {
+                            if !prefix.is_empty() {
+                                prefix.push(' ');
+                            }
+                            prefix.push_str(piece.trim());
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            log::warn!("Live prefix failed: {err}");
+                            return None;
+                        }
+                    }
+                }
+                let tail = if tail_start == 0 {
+                    samples.as_slice()
+                } else {
+                    &samples[tail_start.min(samples.len())..]
+                };
+                let tail_text = match guard.transcribe(tail, threads, &lang) {
+                    Ok(text) => text,
+                    Err(err) => {
+                        log::warn!("Live transcript failed: {err}");
+                        return None;
+                    }
+                };
+                let combined = if prefix.is_empty() {
+                    tail_text
+                } else if tail_text.trim().is_empty() {
+                    prefix.clone()
+                } else {
+                    format!("{prefix} {}", tail_text.trim())
+                };
+                let shown = polish_current(&combined);
+                Some((prefix, next_prefix_end, shown))
             });
-            let text = match work.await {
-                Ok(text) => text,
+            let outcome = match work.await {
+                Ok(outcome) => outcome,
                 Err(err) => {
                     log::warn!("Live transcript failed: {err}");
                     continue;
                 }
             };
+            let Some((prefix, end, text)) = outcome else {
+                continue;
+            };
             if current_session() != session_id || text.trim().is_empty() {
                 continue;
             }
+            prefix_raw = prefix;
+            prefix_end = end;
+            last_len = total;
             let still = with_app_data(|d| {
                 d.recorder
                     .as_ref()
@@ -806,6 +878,16 @@ fn spawn_live_transcript(app: &tauri::AppHandle, session_id: u64) {
 }
 
 #[tauri::command]
+fn get_history() -> Vec<String> {
+    history::load_texts()
+}
+
+#[tauri::command]
+fn clear_history() {
+    history::clear();
+}
+
+#[tauri::command]
 fn get_settings() -> AppSettings {
     with_state(|s| s.settings.lock().unwrap().clone())
 }
@@ -815,9 +897,12 @@ fn update_settings(app: tauri::AppHandle, settings: AppSettings) -> Result<(), S
     let old_show_mic_widget = with_state(|s| s.settings.lock().unwrap().show_mic_widget);
     let mut settings = settings;
     settings.silence_timeout_ms = settings.silence_timeout_ms.clamp(1_000, 5_000);
-    if settings.cleanup_model != "off" {
+    if settings.cleanup_model != "fillers" {
         settings.cleanup_model = "off".into();
     }
+    settings
+        .replacements
+        .retain(|row| !row.from.trim().is_empty() && !row.to.trim().is_empty());
     settings.save();
     with_state(|s| *s.settings.lock().unwrap() = settings.clone());
     with_app_data(|d| {
@@ -1058,9 +1143,7 @@ fn main() {
 
             prepare_overlay(app.handle());
             if !settings.show_mic_widget {
-                if let Some(overlay) = app.get_webview_window("mic-overlay") {
-                    let _ = overlay.hide();
-                }
+                overlay::hide_all(app.handle());
             }
             if let Err(err) = setup_tray(app.handle()) {
                 log::error!("Tray setup failed: {err}");
@@ -1105,8 +1188,21 @@ fn main() {
                 std::thread::Builder::new()
                     .name("voiceflow-option-dispatch".into())
                     .spawn(move || {
-                        while rx.recv().is_ok() {
-                            on_option_double_tap(&app_tap);
+                        while let Ok(event) = rx.recv() {
+                            match event {
+                                input::option_tap::TapEvent::DoubleTap => {
+                                    let app_tap = app_tap.clone();
+                                    platform::defer_main(move || {
+                                        on_option_double_tap(&app_tap);
+                                    });
+                                }
+                                input::option_tap::TapEvent::NeedsAccessibility => {
+                                    let _ = app_tap.emit(
+                                        "overlay_notice",
+                                        serde_json::json!({ "kind": "accessibility" }),
+                                    );
+                                }
+                            }
                         }
                     })
                     .ok();
@@ -1129,6 +1225,9 @@ fn main() {
             toggle_main_window,
             window_control,
             overlay::save_overlay_position,
+            overlay::set_overlay_height,
+            get_history,
+            clear_history,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

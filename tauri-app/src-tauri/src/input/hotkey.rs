@@ -46,7 +46,9 @@ impl HotkeyManager {
         handler: impl Fn(&tauri::AppHandle, &Shortcut, ShortcutEvent) + Send + Sync + 'static,
     ) -> Result<()> {
         let escape = Shortcut::new(None, Code::Escape);
-        let _ = app_handle.global_shortcut().on_shortcut(escape.clone(), handler);
+        app_handle
+            .global_shortcut()
+            .on_shortcut(escape.clone(), handler)?;
         self.escape_shortcut = Some(escape);
         Ok(())
     }

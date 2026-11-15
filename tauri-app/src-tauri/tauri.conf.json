@@ -37,7 +37,7 @@
         "minWidth": 440,
         "minHeight": 140,
         "maxWidth": 440,
-        "maxHeight": 140,
+        "maxHeight": 320,
         "resizable": false,
         "fullscreen": false,
         "transparent": true,

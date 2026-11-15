@@ -29,6 +29,36 @@ pub struct DownloadProgressPayload {
 
 pub struct ModelManager;
 
+fn is_trusted_model_host(url: &reqwest::Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    host == "huggingface.co" || host.ends_with(".huggingface.co") || host.ends_with(".hf.co")
+}
+
+fn ensure_trusted_model_download(url: &str, filename: &str) -> Result<()> {
+    let parsed = reqwest::Url::parse(url).context("Model URL is not valid")?;
+    let initial_host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if initial_host != "huggingface.co" || !is_trusted_model_host(&parsed) {
+        anyhow::bail!("Model downloads must start at https://huggingface.co");
+    }
+    let name_ok = !filename.is_empty()
+        && !filename.contains('/')
+        && !filename.contains('\\')
+        && !filename.contains("..")
+        && filename
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !name_ok {
+        anyhow::bail!("Model filename is not allowed");
+    }
+    Ok(())
+}
+
 impl ModelManager {
     /// Get the models directory based on platform
     pub fn models_dir() -> Result<PathBuf> {
@@ -249,6 +279,7 @@ impl ModelManager {
         expected_sha256: Option<&str>,
         progress_cb: Option<impl Fn(DownloadProgressPayload) + Send + 'static>,
     ) -> Result<PathBuf> {
+        ensure_trusted_model_download(url, filename)?;
         let dir = Self::models_dir()?;
         fs::create_dir_all(&dir)?;
 
@@ -271,12 +302,24 @@ impl ModelManager {
 
         let part_path = dir.join(format!("{}.part", filename));
 
-        let client = Client::new();
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if is_trusted_model_host(attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()
+            .context("Failed to build the model download client")?;
         let resp = client
             .get(url)
             .send()
             .await
             .with_context(|| format!("Failed to download model from {}", url))?;
+        if !resp.status().is_success() || !is_trusted_model_host(resp.url()) {
+            anyhow::bail!("Model download was refused because the host is not trusted");
+        }
 
         let total_size = resp.content_length().unwrap_or(0);
         let total_mb = total_size as f64 / (1024.0 * 1024.0);
@@ -351,5 +394,35 @@ impl ModelManager {
 
         log::info!("Model {} successfully downloaded and verified", filename);
         Ok(final_path)
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::ensure_trusted_model_download;
+
+    #[test]
+    fn accepts_huggingface_whisper_models() {
+        assert!(ensure_trusted_model_download(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin",
+            "ggml-small.en.bin"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn rejects_other_hosts_credentials_and_path_filenames() {
+        assert!(ensure_trusted_model_download("http://huggingface.co/ggml-small.en.bin", "ggml-small.en.bin").is_err());
+        assert!(ensure_trusted_model_download("https://evil.example/model.bin", "model.bin").is_err());
+        assert!(ensure_trusted_model_download(
+            "https://user:pass@huggingface.co/ggml-small.en.bin",
+            "ggml-small.en.bin"
+        )
+        .is_err());
+        assert!(ensure_trusted_model_download(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin",
+            "../.ssh/authorized_keys"
+        )
+        .is_err());
     }
 }

@@ -1,2 +1,4 @@
+pub mod dictation_text;
 pub mod transcriber;
-pub use transcriber::{polish_transcript, WhisperEngine};
+pub use dictation_text::{default_replacements, polish_transcript, polish_with, Replacement};
+pub use transcriber::WhisperEngine;

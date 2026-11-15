@@ -56,9 +56,10 @@ impl ShortcutCoordinator {
 
     pub fn on_edge(&mut self, edge: KeyEdge, now: Instant) -> HotkeyAction {
         match (self.phase, edge) {
-            (Phase::HandsFree, KeyEdge::Down) => {
-                self.phase = Phase::Busy;
-                HotkeyAction::StopAndTranscribe
+            (Phase::HandsFree, KeyEdge::Down) | (Phase::HandsFree, KeyEdge::Up) => {
+                // Pause, a second Option double-tap, or the pill commits.
+                // Option+Space must not cut the take short.
+                HotkeyAction::None
             }
             (Phase::Busy, KeyEdge::Down) => {
                 self.phase = Phase::Idle;
@@ -282,6 +283,17 @@ mod tests {
         let start = t0();
         c.on_edge(KeyEdge::Down, start);
         assert_eq!(c.on_option_double_tap(), HotkeyAction::None);
+    }
+
+    #[test]
+    fn option_space_does_not_commit_a_hands_free_take() {
+        let mut c = ShortcutCoordinator::new();
+        assert_eq!(c.on_option_double_tap(), HotkeyAction::StartHandsFree);
+        let start = t0();
+        assert_eq!(c.on_edge(KeyEdge::Down, start), HotkeyAction::None);
+        assert_eq!(c.on_edge(KeyEdge::Up, start + Duration::from_millis(400)), HotkeyAction::None);
+        assert!(c.is_hands_free());
+        assert_eq!(c.on_option_double_tap(), HotkeyAction::StopAndTranscribe);
     }
 
     #[test]

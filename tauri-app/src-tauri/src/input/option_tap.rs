@@ -130,9 +130,15 @@ impl Default for OptionTapMachine {
     }
 }
 
-/// Starts the macOS listener. Each item on the receiver is one double-tap.
-/// Other platforms return `None`.
-pub fn start() -> Option<crossbeam_channel::Receiver<()>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TapEvent {
+    DoubleTap,
+    NeedsAccessibility,
+}
+
+/// Starts the macOS listener. Each item on the receiver is one double-tap,
+/// or a single notice that Accessibility is missing. Other platforms return `None`.
+pub fn start() -> Option<crossbeam_channel::Receiver<TapEvent>> {
     #[cfg(target_os = "macos")]
     {
         macos::start()
@@ -145,18 +151,18 @@ pub fn start() -> Option<crossbeam_channel::Receiver<()>> {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{OptionGesture, OptionTapMachine};
+    use super::{OptionGesture, OptionTapMachine, TapEvent};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
     static STARTED: AtomicBool = AtomicBool::new(false);
-    static TAP_TX: OnceLock<crossbeam_channel::Sender<()>> = OnceLock::new();
+    static TAP_TX: OnceLock<crossbeam_channel::Sender<TapEvent>> = OnceLock::new();
     static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
     static MACHINE: Mutex<OptionTapMachine> = Mutex::new(OptionTapMachine::new());
 
-    pub fn start() -> Option<crossbeam_channel::Receiver<()>> {
+    pub fn start() -> Option<crossbeam_channel::Receiver<TapEvent>> {
         if STARTED.swap(true, Ordering::SeqCst) {
             return None;
         }
@@ -181,6 +187,9 @@ mod macos {
                         "Double-tap Option needs Accessibility permission for VoiceFlow. Retrying."
                     );
                     announced = true;
+                    if let Some(tx) = TAP_TX.get() {
+                        let _ = tx.try_send(TapEvent::NeedsAccessibility);
+                    }
                 }
                 std::thread::sleep(Duration::from_secs(3));
                 continue;
@@ -242,7 +251,7 @@ mod macos {
         });
         if matches!(gesture, Ok(OptionGesture::DoubleTap)) {
             if let Some(tx) = TAP_TX.get() {
-                let _ = tx.try_send(());
+                let _ = tx.try_send(TapEvent::DoubleTap);
             }
         }
         event

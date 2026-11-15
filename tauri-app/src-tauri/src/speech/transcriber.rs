@@ -92,49 +92,6 @@ impl WhisperEngine {
     }
 }
 
-const FILLERS: &[&str] = &[
-    "um", "umm", "uh", "uhh", "uhm", "erm", "er", "ah", "ahh", "hmm", "hm", "mm",
-];
-
-/// Fast filler and capitalization pass. This does not call a language model.
-pub fn polish_transcript(raw: &str) -> String {
-    let mut words = Vec::new();
-    for token in raw.split_whitespace() {
-        let bare = token
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
-            .to_ascii_lowercase();
-        if FILLERS.contains(&bare.as_str()) {
-            continue;
-        }
-        if !token.is_empty() {
-            words.push(token.to_string());
-        }
-    }
-    if words.is_empty() {
-        return String::new();
-    }
-
-    let mut text = words.join(" ");
-    text = text
-        .replace(" i ", " I ")
-        .replace(" i'", " I'");
-    if text.starts_with("i ") {
-        text.replace_range(0..1, "I");
-    } else if text == "i" {
-        text = "I".to_string();
-    }
-    if let Some(first) = text.chars().next() {
-        if first.is_ascii_lowercase() {
-            let upper = first.to_ascii_uppercase().to_string();
-            text.replace_range(..first.len_utf8(), &upper);
-        }
-    }
-    if !text.ends_with(['.', '!', '?']) {
-        text.push('.');
-    }
-    text
-}
-
 /// What the HUD should do after a transcription attempt.
 pub fn settle_transcript(result: Result<String, String>, cancelled: bool) -> &'static str {
     if cancelled {
@@ -150,21 +107,6 @@ pub fn settle_transcript(result: Result<String, String>, cancelled: bool) -> &'s
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn polish_removes_fillers_and_fixes_i() {
-        assert_eq!(
-            polish_transcript("um i think uh she said hi"),
-            "I think she said hi."
-        );
-    }
-
-    #[test]
-    fn polish_keeps_words_that_only_look_like_fillers() {
-        let text = polish_transcript("she is here and her book");
-        assert!(text.contains("her"));
-        assert!(text.starts_with("She"));
-    }
 
     #[test]
     fn empty_or_cancelled_work_does_not_look_like_success() {
