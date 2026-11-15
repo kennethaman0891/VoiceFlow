@@ -93,3 +93,8 @@ default.profraw
 
 # ---- Local-only scratch (never commit) ----
 Website/backup/
+promo/
+
+# ---- Python bytecode ----
+__pycache__/
+*.pyc
