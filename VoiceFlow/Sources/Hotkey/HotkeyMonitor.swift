@@ -133,9 +133,7 @@ func hotkeyCallback(
 
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
         let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(userInfo).takeUnretainedValue()
-        if let tap = monitor.eventTap {
-            CGEvent.tapEnable(tap: tap, enable: true)
-        }
+        monitor.reEnableTap()
         return Unmanaged.passUnretained(event)
     }
 
@@ -168,8 +166,9 @@ public final class HotkeyMonitor: NSObject, HotkeyMonitoring, @unchecked Sendabl
 
     // MARK: - State
 
-    fileprivate var eventTap: CFMachPort?
+    private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    private var eventRunLoop: CFRunLoop?
     private var eventThread: Thread?
     private var bindings: [ChordAction: KeyChord]
     private var monitoredKeys: Set<PhysicalKey>
@@ -194,62 +193,62 @@ public final class HotkeyMonitor: NSObject, HotkeyMonitoring, @unchecked Sendabl
 
     public func start() -> Bool {
         stateLock.lock()
-        defer { stateLock.unlock() }
-
-        guard eventTap == nil else { return true }
-
-        let thread = Thread { @Sendable [weak self] in
-            guard let self else { return }
-            self.runEventLoop()
+        if eventTap != nil {
+            stateLock.unlock()
+            return true
         }
-        thread.name = "VoiceFlow Hotkey Monitor"
-        thread.start()
-        eventThread = thread
-
-        usleep(100000) // 100ms
-
-        let eventMask: CGEventMask = (1 << CGEventType.flagsChanged.rawValue)
-            | (1 << CGEventType.keyDown.rawValue)
-            | (1 << CGEventType.keyUp.rawValue)
-
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .tailAppendEventTap,
-            options: .listenOnly,
-            eventsOfInterest: eventMask,
-            callback: hotkeyCallback,
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ) else {
-            stop()
+        if eventThread != nil {
+            stateLock.unlock()
             return false
         }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
+        let startupSemaphore = DispatchSemaphore(value: 0)
+        let thread = Thread { @Sendable [weak self] in
+            guard let self else {
+                startupSemaphore.signal()
+                return
+            }
+            self.runEventLoop(startupSemaphore: startupSemaphore)
+        }
+        thread.name = "VoiceFlow Hotkey Monitor"
+        eventThread = thread
+        stateLock.unlock()
 
-        eventTap = tap
-        runLoopSource = source
+        thread.start()
+        _ = startupSemaphore.wait(timeout: .now() + 2.0)
 
-        return true
+        stateLock.lock()
+        let started = eventTap != nil
+        stateLock.unlock()
+        if !started {
+            stop()
+        }
+        return started
     }
 
     public func stop() {
         stateLock.lock()
         let tap = eventTap
         let source = runLoopSource
+        let runLoop = eventRunLoop
+        let thread = eventThread
         eventTap = nil
         runLoopSource = nil
+        eventRunLoop = nil
+        eventThread = nil
         stateLock.unlock()
 
+        thread?.cancel()
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
         }
-        if let source {
-            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
+        if let source, let runLoop {
+            CFRunLoopRemoveSource(runLoop, source, .commonModes)
         }
-
-        eventThread = nil
+        if let runLoop {
+            CFRunLoopStop(runLoop)
+        }
     }
 
     public func updateBindings(_ bindings: [ChordAction: KeyChord]) {
@@ -269,8 +268,48 @@ public final class HotkeyMonitor: NSObject, HotkeyMonitoring, @unchecked Sendabl
         stateLock.unlock()
     }
 
-    private func runEventLoop() {
-        RunLoop.current.run()
+    fileprivate func reEnableTap() {
+        stateLock.lock()
+        let tap = eventTap
+        stateLock.unlock()
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
+    }
+
+    private func runEventLoop(startupSemaphore: DispatchSemaphore) {
+        let eventMask: CGEventMask = (1 << CGEventType.flagsChanged.rawValue)
+            | (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.keyUp.rawValue)
+
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .tailAppendEventTap,
+            options: .listenOnly,
+            eventsOfInterest: eventMask,
+            callback: hotkeyCallback,
+            userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ),
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            stateLock.lock()
+            eventThread = nil
+            stateLock.unlock()
+            startupSemaphore.signal()
+            return
+        }
+
+        let currentRunLoop = CFRunLoopGetCurrent()
+        stateLock.lock()
+        eventTap = tap
+        runLoopSource = source
+        eventRunLoop = currentRunLoop
+        stateLock.unlock()
+
+        CFRunLoopAddSource(currentRunLoop, source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        startupSemaphore.signal()
+
+        CFRunLoopRun()
     }
 
     internal func handleEvent(_ type: CGEventType, event: CGEvent) {
@@ -278,6 +317,8 @@ public final class HotkeyMonitor: NSObject, HotkeyMonitoring, @unchecked Sendabl
 
         stateLock.lock()
         let suspended = isSuspended
+        let holdChord = bindings[.holdToTalk]
+        let keysSnapshot = monitoredKeys
         stateLock.unlock()
 
         guard !suspended else { return }
@@ -290,12 +331,12 @@ public final class HotkeyMonitor: NSObject, HotkeyMonitoring, @unchecked Sendabl
             return
         }
 
-        let pressedKeys = currentPressedKeys()
-        processKeyEvent(snapshot.key, pressedKeys: pressedKeys)
+        let pressedKeys = currentPressedKeys(monitoredKeys: keysSnapshot)
+        processKeyEvent(snapshot.key, pressedKeys: pressedKeys, holdChord: holdChord)
     }
 
-    private func processKeyEvent(_ key: PhysicalKey, pressedKeys: Set<PhysicalKey>) {
-        guard let chord = bindings[.holdToTalk], chord.keys.contains(key) else { return }
+    private func processKeyEvent(_ key: PhysicalKey, pressedKeys: Set<PhysicalKey>, holdChord: KeyChord?) {
+        guard let chord = holdChord, chord.keys.contains(key) else { return }
         let allKeysPressed = chord.keys.isSubset(of: pressedKeys)
 
         stateLock.lock()
@@ -327,7 +368,7 @@ public final class HotkeyMonitor: NSObject, HotkeyMonitoring, @unchecked Sendabl
         DispatchQueue.main.async { callback() }
     }
 
-    private func currentPressedKeys() -> Set<PhysicalKey> {
+    private func currentPressedKeys(monitoredKeys: Set<PhysicalKey>) -> Set<PhysicalKey> {
         var keys = Set<PhysicalKey>()
 
         let flags = CGEventSource.flagsState(.combinedSessionState)
