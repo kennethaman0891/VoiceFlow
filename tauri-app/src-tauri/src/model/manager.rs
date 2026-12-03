@@ -7,9 +7,11 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
+    pub id: String,
     pub name: String,
     pub filename: String,
     pub url: String,
@@ -104,7 +106,8 @@ impl ModelManager {
     pub fn whisper_models() -> Vec<ModelInfo> {
         vec![
             ModelInfo {
-                name: "Tiny".to_string(),
+                id: "tiny-multi".to_string(),
+                name: "Tiny (Multilingual)".to_string(),
                 filename: "ggml-tiny.bin".to_string(),
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin".to_string(),
                 size_mb: 75.0,
@@ -112,6 +115,7 @@ impl ModelManager {
                 downloaded: false,
             },
             ModelInfo {
+                id: "tiny".to_string(),
                 name: "Tiny (English)".to_string(),
                 filename: "ggml-tiny.en.bin".to_string(),
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin".to_string(),
@@ -120,7 +124,8 @@ impl ModelManager {
                 downloaded: false,
             },
             ModelInfo {
-                name: "Base".to_string(),
+                id: "base-multi".to_string(),
+                name: "Base (Multilingual)".to_string(),
                 filename: "ggml-base.bin".to_string(),
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin".to_string(),
                 size_mb: 148.0,
@@ -128,6 +133,7 @@ impl ModelManager {
                 downloaded: false,
             },
             ModelInfo {
+                id: "base".to_string(),
                 name: "Base (English)".to_string(),
                 filename: "ggml-base.en.bin".to_string(),
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin".to_string(),
@@ -136,7 +142,8 @@ impl ModelManager {
                 downloaded: false,
             },
             ModelInfo {
-                name: "Small".to_string(),
+                id: "small-multi".to_string(),
+                name: "Small (Multilingual)".to_string(),
                 filename: "ggml-small.bin".to_string(),
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin".to_string(),
                 size_mb: 488.0,
@@ -144,6 +151,7 @@ impl ModelManager {
                 downloaded: false,
             },
             ModelInfo {
+                id: "small".to_string(),
                 name: "Small (English)".to_string(),
                 filename: "ggml-small.en.bin".to_string(),
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin".to_string(),
@@ -152,7 +160,8 @@ impl ModelManager {
                 downloaded: false,
             },
             ModelInfo {
-                name: "Medium".to_string(),
+                id: "medium-multi".to_string(),
+                name: "Medium (Multilingual)".to_string(),
                 filename: "ggml-medium.bin".to_string(),
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin".to_string(),
                 size_mb: 1500.0,
@@ -160,6 +169,7 @@ impl ModelManager {
                 downloaded: false,
             },
             ModelInfo {
+                id: "medium".to_string(),
                 name: "Medium (English)".to_string(),
                 filename: "ggml-medium.en.bin".to_string(),
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.en.bin".to_string(),
@@ -168,6 +178,7 @@ impl ModelManager {
                 downloaded: false,
             },
             ModelInfo {
+                id: "large-v3-turbo".to_string(),
                 name: "Large v3 Turbo".to_string(),
                 filename: "ggml-large-v3-turbo.bin".to_string(),
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin".to_string(),
@@ -178,12 +189,23 @@ impl ModelManager {
         ]
     }
 
-    /// Settings id → English whisper.cpp filename.
+    /// Look up a whisper model from the authoritative catalog by ID or filename.
+    pub fn find_whisper_model(model_id: &str) -> Option<ModelInfo> {
+        Self::whisper_models()
+            .into_iter()
+            .find(|m| m.id == model_id || m.filename == model_id)
+    }
+
+    /// Settings id → whisper.cpp filename.
     pub fn filename_for_model_id(id: &str) -> String {
         match id {
             "tiny" => "ggml-tiny.en.bin".to_string(),
+            "tiny-multi" => "ggml-tiny.bin".to_string(),
+            "base-multi" => "ggml-base.bin".to_string(),
             "small" => "ggml-small.en.bin".to_string(),
+            "small-multi" => "ggml-small.bin".to_string(),
             "medium" => "ggml-medium.en.bin".to_string(),
+            "medium-multi" => "ggml-medium.bin".to_string(),
             "large-v3-turbo" => "ggml-large-v3-turbo.bin".to_string(),
             _ => "ggml-base.en.bin".to_string(),
         }
@@ -216,6 +238,7 @@ impl ModelManager {
     pub fn cleanup_models() -> Vec<ModelInfo> {
         vec![
             ModelInfo {
+                id: "none".to_string(),
                 name: "None (skip cleanup)".to_string(),
                 filename: "".to_string(),
                 url: "".to_string(),
@@ -272,7 +295,7 @@ impl ModelManager {
         Ok(models.into_iter().chain(cleanup).collect())
     }
 
-    /// Download a model with atomic .part file, resumption, and SHA-256 verification
+    /// Download a model with atomic .part file and mandatory SHA-256 verification
     pub async fn download_model(
         url: &str,
         filename: &str,
@@ -280,29 +303,37 @@ impl ModelManager {
         progress_cb: Option<impl Fn(DownloadProgressPayload) + Send + 'static>,
     ) -> Result<PathBuf> {
         ensure_trusted_model_download(url, filename)?;
+        let expected_sha = expected_sha256
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Model {} cannot be downloaded because its SHA-256 checksum is not configured",
+                    filename
+                )
+            })?;
+
         let dir = Self::models_dir()?;
         fs::create_dir_all(&dir)?;
 
         let final_path = dir.join(filename);
         if final_path.exists() {
-            if let Some(expected) = expected_sha256 {
-                if Self::verify_sha256(&final_path, expected)? {
-                    return Ok(final_path);
-                } else {
-                    log::warn!(
-                        "Existing model {} failed checksum verification, re-downloading",
-                        filename
-                    );
-                    let _ = fs::remove_file(&final_path);
-                }
-            } else {
+            if Self::verify_sha256(&final_path, expected_sha)? {
                 return Ok(final_path);
+            } else {
+                log::warn!(
+                    "Existing model {} failed checksum verification, re-downloading",
+                    filename
+                );
+                let _ = fs::remove_file(&final_path);
             }
         }
 
         let part_path = dir.join(format!("{}.part", filename));
 
         let client = Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(3600))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if is_trusted_model_host(attempt.url()) {
                     attempt.follow()
@@ -336,61 +367,65 @@ impl ModelManager {
         let mut file = fs::File::create(&part_path)
             .with_context(|| format!("Failed to create file {}", part_path.display()))?;
 
-        let mut downloaded: u64 = 0;
-        let mut last_progress = 0u64;
-        let mut hasher = Sha256::new();
+        let download_result: Result<()> = async {
+            let mut downloaded: u64 = 0;
+            let mut last_progress = 0u64;
+            let mut hasher = Sha256::new();
 
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let bytes =
-                chunk.map_err(|e| anyhow::anyhow!("Failed to read download chunk: {}", e))?;
-            file.write_all(&bytes)?;
-            hasher.update(&bytes);
-            downloaded += bytes.len() as u64;
+            let mut stream = resp.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                let bytes =
+                    chunk.map_err(|e| anyhow::anyhow!("Failed to read download chunk: {}", e))?;
+                file.write_all(&bytes)?;
+                hasher.update(&bytes);
+                downloaded += bytes.len() as u64;
 
-            if downloaded - last_progress >= 2 * 1024 * 1024 || downloaded == total_size {
-                let downloaded_mb = downloaded as f64 / (1024.0 * 1024.0);
-                let percentage = if total_size > 0 {
-                    (downloaded as f32 / total_size as f32) * 100.0
-                } else {
-                    0.0
-                };
+                if downloaded - last_progress >= 2 * 1024 * 1024 || downloaded == total_size {
+                    let downloaded_mb = downloaded as f64 / (1024.0 * 1024.0);
+                    let percentage = if total_size > 0 {
+                        (downloaded as f32 / total_size as f32) * 100.0
+                    } else {
+                        0.0
+                    };
 
-                if let Some(ref cb) = progress_cb {
-                    cb(DownloadProgressPayload {
-                        filename: filename.to_string(),
-                        downloaded_mb,
-                        total_mb,
-                        percentage,
-                        is_verifying: false,
-                    });
+                    if let Some(ref cb) = progress_cb {
+                        cb(DownloadProgressPayload {
+                            filename: filename.to_string(),
+                            downloaded_mb,
+                            total_mb,
+                            percentage,
+                            is_verifying: false,
+                        });
+                    }
+                    last_progress = downloaded;
                 }
-                last_progress = downloaded;
             }
-        }
 
-        // Verify SHA-256
-        if let Some(expected) = expected_sha256 {
             let actual = format!("{:x}", hasher.finalize());
-            if !actual.eq_ignore_ascii_case(expected) {
-                let _ = fs::remove_file(&part_path);
+            if !actual.eq_ignore_ascii_case(expected_sha) {
                 anyhow::bail!(
                     "SHA-256 verification failed for {}: expected {}, got {}",
                     filename,
-                    expected,
+                    expected_sha,
                     actual
                 );
             }
-        }
 
-        // Atomic rename from .part to final
-        fs::rename(&part_path, &final_path).with_context(|| {
-            format!(
-                "Failed to rename {} to {}",
-                part_path.display(),
-                final_path.display()
-            )
-        })?;
+            fs::rename(&part_path, &final_path).with_context(|| {
+                format!(
+                    "Failed to rename {} to {}",
+                    part_path.display(),
+                    final_path.display()
+                )
+            })?;
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = download_result {
+            let _ = fs::remove_file(&part_path);
+            return Err(err);
+        }
 
         log::info!("Model {} successfully downloaded and verified", filename);
         Ok(final_path)
@@ -424,5 +459,40 @@ mod security_tests {
             "../.ssh/authorized_keys"
         )
         .is_err());
+    }
+
+    #[test]
+    fn catalog_lookup_resolves_english_and_multilingual_ids() {
+        let base = super::ModelManager::find_whisper_model("base").expect("base model exists");
+        assert_eq!(base.filename, "ggml-base.en.bin");
+        assert!(base.sha256.is_some());
+
+        let base_multi =
+            super::ModelManager::find_whisper_model("base-multi").expect("base-multi exists");
+        assert_eq!(base_multi.filename, "ggml-base.bin");
+        assert!(base_multi.sha256.is_some());
+
+        assert!(super::ModelManager::find_whisper_model("nonexistent-model").is_none());
+    }
+
+    #[tokio::test]
+    async fn download_model_rejects_missing_sha256() {
+        let res = super::ModelManager::download_model(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+            "ggml-large-v3-turbo.bin",
+            None,
+            None::<fn(super::DownloadProgressPayload)>,
+        )
+        .await;
+        assert!(res.is_err());
+
+        let empty_res = super::ModelManager::download_model(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin",
+            "ggml-base.en.bin",
+            Some("   "),
+            None::<fn(super::DownloadProgressPayload)>,
+        )
+        .await;
+        assert!(empty_res.is_err());
     }
 }
