@@ -35,13 +35,14 @@ done
 echo ""
 echo "⚙️  Verifying Rust implementation modules syntax..."
 if command -v rustc &> /dev/null; then
+    TMP_DIR=$(mktemp -d)
+    trap 'rm -rf "$TMP_DIR"' EXIT
     echo "  Checking REA/execution/audio/ring_buffer.rs..."
-    rustc --crate-type lib --emit=metadata "$PROJECT_ROOT/REA/execution/audio/ring_buffer.rs" -o /tmp/ring_buffer_test.rmeta
+    rustc --crate-type lib --emit=metadata "$PROJECT_ROOT/REA/execution/audio/ring_buffer.rs" -o "$TMP_DIR/ring_buffer_test.rmeta"
     echo "  Checking REA/execution/cleanup/fast_cleaner.rs..."
-    rustc --crate-type lib --emit=metadata "$PROJECT_ROOT/REA/execution/cleanup/fast_cleaner.rs" -o /tmp/fast_cleaner_test.rmeta
+    rustc --crate-type lib --emit=metadata "$PROJECT_ROOT/REA/execution/cleanup/fast_cleaner.rs" -o "$TMP_DIR/fast_cleaner_test.rmeta"
     echo "  Checking REA/execution/coordinator/shortcut_coordinator.rs..."
-    rustc --crate-type lib --emit=metadata "$PROJECT_ROOT/REA/execution/coordinator/shortcut_coordinator.rs" -o /tmp/shortcut_coordinator_test.rmeta
-    rm -f /tmp/*_test.rmeta
+    rustc --crate-type lib --emit=metadata "$PROJECT_ROOT/REA/execution/coordinator/shortcut_coordinator.rs" -o "$TMP_DIR/shortcut_coordinator_test.rmeta"
     echo "  ✅ All standalone Rust modules verified cleanly!"
 else
     echo "  ⚠️ rustc not found in PATH; skipping standalone rust compilation check."
