@@ -32,7 +32,7 @@ struct VoiceFlowApp: App {
             .holdToTalk: .controlHold
         ])
         textPaster = TextPaster()
-        meetingManager = MeetingManager()
+        meetingManager = MeetingManager.shared
 
         // Wire hotkey callbacks to coordinator
         let coordinatorRef = coordinator
@@ -176,7 +176,7 @@ struct MenuBarStatusLabel: View {
 
     private var iconName: String {
         if appState.phase == .idle,
-           !permissions.state.microphone || !permissions.state.accessibility {
+           !permissions.state.microphone || !permissions.state.accessibility || !permissions.state.inputMonitoring {
             return "exclamationmark.circle"
         }
         return appState.menuBarIcon
@@ -221,6 +221,11 @@ struct MenuBarPanelView: View {
             if !permissions.state.accessibility {
                 Button("Grant Accessibility") {
                     permissions.requestAccessibility()
+                }
+            }
+            if !permissions.state.inputMonitoring {
+                Button("Grant Input Monitoring") {
+                    permissions.requestInputMonitoring()
                 }
             }
 
@@ -287,6 +292,9 @@ struct MenuBarPanelView: View {
             }
             if !permissions.state.accessibility {
                 return "Accessibility permission needed"
+            }
+            if !permissions.state.inputMonitoring {
+                return "Input Monitoring permission needed"
             }
             return "Hold \(settings.hotkeyMode.menuLabel) to talk"
         }
