@@ -301,6 +301,7 @@ fn write_transient_text(text: &str) -> Result<()> {
             if obj.is_null() {
                 anyhow::bail!("Failed to allocate pasteboard string");
             }
+            let obj: *mut Object = msg_send![obj, autorelease];
             Ok(obj)
         }
     }
@@ -313,6 +314,7 @@ fn write_transient_text(text: &str) -> Result<()> {
             if item.is_null() {
                 anyhow::bail!("Failed to allocate pasteboard item");
             }
+            let item: *mut Object = msg_send![item, autorelease];
             let body = ns_string(text)?;
             let plain = ns_string("public.utf8-plain-text")?;
             let wrote: bool = msg_send![item, setString: body forType: plain];
