@@ -8,6 +8,11 @@ final class SecurityPolicyTests: XCTestCase {
         XCTAssertEqual(TranscriptTextPolicy.sanitize(raw), "helloolleh world")
     }
 
+    func testSanitizeStripsC1ControlsAndLineSeparators() {
+        let raw = "line1\u{0085}\u{009B}line2\u{2028}line3\u{2029}end"
+        XCTAssertEqual(TranscriptTextPolicy.sanitize(raw), "line1line2line3end")
+    }
+
     func testSanitizeKeepsSpokenPunctuationAndNewlines() {
         let raw = "Ship it.\nYes, today."
         XCTAssertEqual(TranscriptTextPolicy.sanitize(raw), raw)
@@ -83,5 +88,30 @@ final class SecurityPolicyTests: XCTestCase {
 
         reloaded.clearHistory()
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @MainActor
+    func testMeetingExporterSanitizesFilenameAndAvoidsOverwrites() throws {
+        let transcript = MeetingTranscript(meetingName: "../../..:secret\u{0007}meeting")
+        let filename = MeetingExporter.shared.exportFilename(for: transcript, format: .markdown)
+        XCTAssertFalse(filename.contains(".."))
+        XCTAssertFalse(filename.contains("/"))
+        XCTAssertFalse(filename.contains(":"))
+        XCTAssertFalse(filename.contains("\u{0007}"))
+        XCTAssertTrue(filename.hasSuffix(".md"))
+
+        XCTAssertEqual(MeetingExporter.sanitizeFilenameComponent("..."), "meeting")
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voiceflow-export-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let first = MeetingExporter.uniqueDestinationURL(in: tempDir, filename: "notes.md")
+        XCTAssertEqual(first.lastPathComponent, "notes.md")
+        try Data("one".utf8).write(to: first)
+
+        let second = MeetingExporter.uniqueDestinationURL(in: tempDir, filename: "notes.md")
+        XCTAssertEqual(second.lastPathComponent, "notes-1.md")
     }
 }

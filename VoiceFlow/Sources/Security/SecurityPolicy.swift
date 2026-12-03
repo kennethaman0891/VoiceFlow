@@ -13,11 +13,13 @@ enum TranscriptTextPolicy {
             if scalar.value == 0x09 || scalar.value == 0x0A || scalar.value == 0x0D {
                 return true
             }
-            if scalar.value < 0x20 || scalar.value == 0x7F {
+            if scalar.value < 0x20 || scalar.value == 0x7F || (0x80...0x9F).contains(scalar.value) {
                 return false
             }
             switch scalar.value {
             case 0x200B, 0x200C, 0x200D, 0xFEFF:
+                return false
+            case 0x2028, 0x2029:
                 return false
             case 0x202A...0x202E, 0x2066...0x2069:
                 return false
