@@ -28,6 +28,10 @@
     <string>VoiceFlow needs to control other applications.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>VoiceFlow uses speech recognition to convert your speech to text.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>VoiceFlow uses calendar access to name meeting recordings after your scheduled events.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>VoiceFlow uses calendar access to name meeting recordings after your scheduled events.</string>
     <key>LSUIElement</key>
     <true/>
 </dict>

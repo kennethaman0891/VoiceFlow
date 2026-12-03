@@ -115,6 +115,13 @@ struct DetectedMeeting: Equatable {
 
 extension NSCalendar {
     static func fetchEvents(start: Date, end: Date) -> [EventInfo] {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        if #available(macOS 14.0, *) {
+            guard status == .fullAccess else { return [] }
+        } else {
+            guard status == .authorized else { return [] }
+        }
+
         var events: [EventInfo] = []
         let store = EKEventStore()
 
