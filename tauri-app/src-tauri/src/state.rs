@@ -1,7 +1,7 @@
 use crate::speech::{default_replacements, Replacement};
-use crossbeam_channel::{Receiver, Sender};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -137,49 +137,46 @@ impl AppSettings {
         }
     }
 
-    pub fn save(&self) {
-        let Some(path) = settings_file() else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(raw) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, raw);
-        }
+    pub fn save(&self) -> Result<(), String> {
+        let path = settings_file()
+            .ok_or_else(|| "Could not determine settings file path".to_string())?;
+        self.save_to_path(&path)
     }
-}
 
-#[derive(Debug, Clone)]
-pub enum AppEvent {
-    StatusChanged(AppStatus),
-    Transcript(String),
-    Error(String),
-    RecordingStarted,
-    RecordingStopped,
+    pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create settings directory: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                    .map_err(|e| format!("Failed to set settings directory permissions: {e}"))?;
+            }
+        }
+        let raw = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+        std::fs::write(path, raw)
+            .map_err(|e| format!("Failed to write settings file: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("Failed to set settings file permissions: {e}"))?;
+        }
+        Ok(())
+    }
 }
 
 pub struct AppState {
     pub settings: Mutex<AppSettings>,
-    pub current_transcript: Mutex<Vec<String>>,
     pub status: Mutex<AppStatus>,
-    pub event_tx: Mutex<Sender<AppEvent>>,
 }
 
 static APP_STATE: Lazy<Mutex<AppState>> = Lazy::new(|| {
-    let (tx, rx) = crossbeam_channel::unbounded();
-
-    std::thread::spawn(move || {
-        while let Ok(event) = rx.recv() {
-            log::debug!("App event: {:?}", event);
-        }
-    });
-
     Mutex::new(AppState {
         settings: Mutex::new(AppSettings::default()),
-        current_transcript: Mutex::new(Vec::new()),
         status: Mutex::new(AppStatus::Idle),
-        event_tx: Mutex::new(tx),
     })
 });
 
@@ -187,6 +184,41 @@ pub fn with_state<F, R>(f: F) -> R
 where
     F: FnOnce(&AppState) -> R,
 {
-    let state = APP_STATE.lock().unwrap();
+    let state = APP_STATE.lock().unwrap_or_else(|poisoned| {
+        log::warn!("APP_STATE mutex was poisoned; recovering inner state");
+        poisoned.into_inner()
+    });
     f(&state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppSettings;
+
+    #[test]
+    #[cfg(unix)]
+    fn save_to_path_sets_restrictive_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!(
+            "voiceflow_settings_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = base.join("nested");
+        let file = dir.join("settings.json");
+
+        let settings = AppSettings::default();
+        settings.save_to_path(&file).expect("save_to_path should succeed");
+
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
