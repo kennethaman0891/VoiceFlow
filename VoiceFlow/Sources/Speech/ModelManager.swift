@@ -131,7 +131,7 @@ final class ModelManager: NSObject, @unchecked Sendable {
     private let fileManager = FileManager.default
 
     private lazy var session: URLSession = {
-        let configuration = URLSessionConfiguration.default
+        let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }()
@@ -155,7 +155,7 @@ final class ModelManager: NSObject, @unchecked Sendable {
     /// One in-flight download. `takeContinuation()` guarantees single resume.
     private final class DownloadRecord: @unchecked Sendable {
         let destination: URL
-        let expectedSHA256: String?
+        let expectedSHA256: String
         // Invoked from the session delegate queue; the caller hops to its own
         // actor internally (see ensureModel).
         let progressHandler: @Sendable (Double) -> Void
@@ -165,7 +165,7 @@ final class ModelManager: NSObject, @unchecked Sendable {
         private var resumed = false
 
         init(destination: URL,
-             expectedSHA256: String?,
+             expectedSHA256: String,
              progressHandler: @escaping @Sendable (Double) -> Void,
              continuation: CheckedContinuation<URL, Error>) {
             self.destination = destination
@@ -226,8 +226,7 @@ final class ModelManager: NSObject, @unchecked Sendable {
     /// Check if model exists locally and passes SHA-256 verification.
     func isVerified(_ name: String) -> Bool {
         guard let catalogInfo = ModelCatalog.info(for: name) else {
-            // Unknown model - fall back to size check
-            return isDownloaded(name)
+            return false
         }
         let url = localModelURL(for: name)
         guard fileManager.fileExists(atPath: url.path) else { return false }
@@ -267,28 +266,13 @@ final class ModelManager: NSObject, @unchecked Sendable {
             return localModelURL(for: name)
         }
 
-        // Check catalog for expected checksum
-        let catalogInfo = ModelCatalog.info(for: name)
-        let expectedSHA256 = catalogInfo?.sha256
-
-        // Keep the remote filename construction safe.
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._")
-        guard !name.isEmpty, name.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+        // Reject unknown models that lack a pinned SHA-256 in ModelCatalog.
+        guard let catalogInfo = ModelCatalog.info(for: name),
+              let remoteURL = URL(string: catalogInfo.url) else {
             throw ModelManagerError.invalidModelName(name)
         }
+        let expectedSHA256 = catalogInfo.sha256
 
-        let remoteURL: URL
-        if let catalogInfo = catalogInfo {
-            guard let catalogURL = URL(string: catalogInfo.url) else {
-                throw ModelManagerError.untrustedURL(catalogInfo.url)
-            }
-            remoteURL = catalogURL
-        } else {
-            guard let fallbackURL = URL(string: "\(name).bin", relativeTo: Self.modelsBaseURL)?.absoluteURL else {
-                throw ModelManagerError.untrustedURL(name)
-            }
-            remoteURL = fallbackURL
-        }
         guard OutboundPolicy.isTrustedModelURL(remoteURL) else {
             throw ModelManagerError.untrustedURL(remoteURL.absoluteString)
         }
@@ -391,12 +375,10 @@ extension ModelManager: URLSessionDownloadDelegate {
                 throw ModelManagerError.incompleteFile(path: record.destination.path, size: size)
             }
 
-            // Verify SHA-256 checksum if expected
-            if let expectedSHA256 = record.expectedSHA256 {
-                let actualHash = try computeSHA256(record.destination)
-                guard actualHash.lowercased() == expectedSHA256.lowercased() else {
-                    throw ModelManagerError.checksumMismatch(expected: expectedSHA256, actual: actualHash)
-                }
+            // Always verify SHA-256 checksum
+            let actualHash = try computeSHA256(record.destination)
+            guard actualHash.lowercased() == record.expectedSHA256.lowercased() else {
+                throw ModelManagerError.checksumMismatch(expected: record.expectedSHA256, actual: actualHash)
             }
 
             finishRecord(record, task: downloadTask)
