@@ -38,6 +38,7 @@
     mobileBreakpoint: 480,
     panelWidth: 328,
     panelMaxWidth: 'calc(100vw - 24px)',
+    allowRemoteControl: false,
     debug: false
   }, USER_CFG);
 
@@ -88,19 +89,26 @@
   // ---------------------------------------------------------------------------
   function isAllowedOrigin(origin) {
     if (!origin || origin === 'null') return false;
+    var normalizedOrigin;
+    try {
+      normalizedOrigin = new URL(origin).origin;
+    } catch (e) {
+      return false;
+    }
+    if (!normalizedOrigin || normalizedOrigin === 'null') return false;
+
     var own = [];
-    try { own.push(window.location.origin); } catch (e) {}
-    if (typeof SCRIPT_ORIGIN === 'string' && SCRIPT_ORIGIN) own.push(SCRIPT_ORIGIN);
+    try { if (window.location.origin && window.location.origin !== 'null') own.push(window.location.origin); } catch (e) {}
+    if (typeof SCRIPT_ORIGIN === 'string' && SCRIPT_ORIGIN && SCRIPT_ORIGIN !== 'null') own.push(SCRIPT_ORIGIN);
     if (!CFG.allowedOrigins || CFG.allowedOrigins.length === 0) {
-      return own.indexOf(origin) !== -1;
+      return own.indexOf(normalizedOrigin) !== -1;
     }
     return CFG.allowedOrigins.some(function (allowed) {
-      if (allowed === '*') return false;
+      if (typeof allowed !== 'string' || allowed === '*') return false;
       try {
-        if (allowed instanceof RegExp) return allowed.test(origin);
-        return new URL(allowed).origin === new URL(origin).origin;
+        return new URL(allowed).origin === normalizedOrigin;
       } catch (e) {
-        return allowed === origin;
+        return false;
       }
     });
   }
@@ -131,23 +139,49 @@
   // ---------------------------------------------------------------------------
   function escapeHtml(str) {
     return String(str).replace(/[&<>"']/g, function (m) {
-      var map = { '&': '&', '<': '<', '>': '>', '"': '"', "'": "'" };
+      var map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
       return map[m];
     });
   }
 
   function buildNotInstalledMessage() {
-    var parts = [];
-    parts.push('<strong>On-device model not installed.</strong>');
-    if (ASSETS_BASE) {
-      parts.push('Expected assets at: <code>' + escapeHtml(ASSETS_BASE) + '</code>');
-      parts.push('Ensure <code>js/vendor/transformers.min.js</code> and <code>models/whisper-tiny.en/</code> are hosted there.');
-    } else {
-      parts.push('Configure <code>VOICEFLOW_CONFIG.assetsUrl</code> or <code>VOICEFLOW_CONFIG.baseUrl</code> with the absolute URL to your VoiceFlow assets.');
-      parts.push('Example: <code>window.VOICEFLOW_CONFIG = { assetsUrl: "https://cdn.example.com/voiceflow/" }</code>');
+    var frag = document.createDocumentFragment();
+    function addCode(text) {
+      var c = document.createElement('code');
+      c.textContent = text;
+      frag.appendChild(c);
     }
-    parts.push('Or run <code>./setup-offline-stt.sh</code> and host assets alongside the embed script.');
-    return parts.join('<br>');
+    function addBr() {
+      frag.appendChild(document.createElement('br'));
+    }
+    var strong = document.createElement('strong');
+    strong.textContent = 'On-device model not installed.';
+    frag.appendChild(strong);
+    addBr();
+    if (ASSETS_BASE) {
+      frag.appendChild(document.createTextNode('Expected assets at: '));
+      addCode(ASSETS_BASE);
+      addBr();
+      frag.appendChild(document.createTextNode('Ensure '));
+      addCode('js/vendor/transformers.min.js');
+      frag.appendChild(document.createTextNode(' and '));
+      addCode('models/whisper-tiny.en/');
+      frag.appendChild(document.createTextNode(' are hosted there.'));
+    } else {
+      frag.appendChild(document.createTextNode('Configure '));
+      addCode('VOICEFLOW_CONFIG.assetsUrl');
+      frag.appendChild(document.createTextNode(' or '));
+      addCode('VOICEFLOW_CONFIG.baseUrl');
+      frag.appendChild(document.createTextNode(' with the absolute URL to your VoiceFlow assets.'));
+      addBr();
+      frag.appendChild(document.createTextNode('Example: '));
+      addCode('window.VOICEFLOW_CONFIG = { assetsUrl: "https://cdn.example.com/voiceflow/" }');
+    }
+    addBr();
+    frag.appendChild(document.createTextNode('Or run '));
+    addCode('./setup-offline-stt.sh');
+    frag.appendChild(document.createTextNode(' and host assets alongside the embed script.'));
+    return frag;
   }
 
   // ---------------------------------------------------------------------------
@@ -158,7 +192,8 @@
 
   var asr = null, assetsReady = null, recording = false, busy = false, dictated = '';
   var audioCtx = null, mediaStream = null, sourceNode = null, processor = null, analyser = null, muteGain = null;
-  var pcmChunks = [], recordRate = 16000;
+  var pcmChunks = [], recordRate = 16000, recordedSamples = 0;
+  var MAX_RECORDING_SECONDS = 600; // 10-minute cap to bound memory usage
   var embedValidated = false;
   var originValidation = null;
 
@@ -227,13 +262,30 @@
   // ---------------------------------------------------------------------------
   // Build DOM (no inline scripts/handlers; text via textContent)
   // ---------------------------------------------------------------------------
-  function svg(markup) {
-    var wrap = document.createElement('span');
-    wrap.innerHTML = markup;
-    return wrap.firstChild;
+  function createMicSvg() {
+    var ns = 'http://www.w3.org/2000/svg';
+    var el = document.createElementNS(ns, 'svg');
+    el.setAttribute('width', '22');
+    el.setAttribute('height', '22');
+    el.setAttribute('viewBox', '0 0 24 24');
+    el.setAttribute('fill', 'none');
+    el.setAttribute('stroke', '#fff');
+    el.setAttribute('stroke-width', '2');
+    el.setAttribute('aria-hidden', 'true');
+    var p1 = document.createElementNS(ns, 'path');
+    p1.setAttribute('d', 'M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z');
+    var p2 = document.createElementNS(ns, 'path');
+    p2.setAttribute('d', 'M19 10a7 7 0 0 1-14 0');
+    var line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', '12');
+    line.setAttribute('y1', '19');
+    line.setAttribute('x2', '12');
+    line.setAttribute('y2', '22');
+    el.appendChild(p1);
+    el.appendChild(p2);
+    el.appendChild(line);
+    return el;
   }
-
-  var MIC_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10a7 7 0 0 1-14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
 
   var root = document.createElement('div');
   root.id = 'vf-embed';
@@ -309,7 +361,7 @@
 
   var launch = document.createElement('button');
   launch.id = 'vf-launch'; launch.type = 'button'; launch.setAttribute('aria-label', 'Open VoiceFlow dictation');
-  launch.appendChild(svg(MIC_SVG));
+  launch.appendChild(createMicSvg());
 
   root.appendChild(panel); root.appendChild(launch);
 
@@ -337,7 +389,15 @@
   // Behaviour
   // ---------------------------------------------------------------------------
   function setStatus(text, cls) { status.textContent = text; status.className = cls || ''; }
-  function showNote(text) { note.textContent = text; note.hidden = false; }
+  function showNote(content) {
+    note.textContent = '';
+    if (content && typeof content === 'object' && content.nodeType) {
+      note.appendChild(content);
+    } else {
+      note.textContent = String(content == null ? '' : content);
+    }
+    note.hidden = false;
+  }
   function hideNote() { note.hidden = true; note.textContent = ''; }
 
   function renderTranscript() {
@@ -406,9 +466,17 @@
       sourceNode.connect(analyser);
       processor = audioCtx.createScriptProcessor(4096, 1, 1);
       pcmChunks = [];
+      recordedSamples = 0;
+      var maxSamples = recordRate * MAX_RECORDING_SECONDS;
       processor.onaudioprocess = function (e) {
         if (!recording) return;
-        pcmChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+        var chunk = new Float32Array(e.inputBuffer.getChannelData(0));
+        if (recordedSamples + chunk.length > maxSamples) {
+          if (!busy) onRec();
+          return;
+        }
+        recordedSamples += chunk.length;
+        pcmChunks.push(chunk);
       };
       sourceNode.connect(processor);
       muteGain = audioCtx.createGain(); muteGain.gain.value = 0;
@@ -598,13 +666,15 @@
         stopRibbon();
         break;
       case 'startDictation':
-        if (!recording && !busy) onRec();
+        if (CFG.allowRemoteControl === true && !recording && !busy) onRec();
         break;
       case 'stopDictation':
         if (recording && !busy) onRec();
         break;
       case 'getTranscript':
-        event.source.postMessage({ type: 'voiceflow', action: 'transcript', text: dictated }, event.origin);
+        if (CFG.allowRemoteControl === true) {
+          event.source.postMessage({ type: 'voiceflow', action: 'transcript', text: dictated }, event.origin);
+        }
         break;
       case 'clearTranscript':
         dictated = '';
@@ -618,8 +688,11 @@
   }
 
   function notifyParentReady() {
-    if (window !== window.parent && originValidation && originValidation.valid && !originValidation.sameOrigin) {
-      window.parent.postMessage({ type: 'voiceflow', action: 'ready', origin: window.location.origin }, originValidation.parentOrigin);
+    if (window !== window.parent && originValidation && originValidation.valid) {
+      var targetOrigin = originValidation.parentOrigin || window.location.origin;
+      if (targetOrigin && targetOrigin !== 'null') {
+        window.parent.postMessage({ type: 'voiceflow', action: 'ready', origin: window.location.origin }, targetOrigin);
+      }
     }
   }
 
