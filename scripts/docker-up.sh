@@ -104,7 +104,15 @@ case "${1:-start}" in
   --logs)
     svc="${2:-}"
     if [ -n "$svc" ]; then
-      cmd logs -f "$svc"
+      case "$svc" in
+        ollama|whisper-api|dev)
+          cmd logs -f "$svc"
+          ;;
+        *)
+          echo "Invalid service: '$svc'. Allowed: ollama, whisper-api, dev" >&2
+          exit 1
+          ;;
+      esac
     else
       cmd logs -f
     fi

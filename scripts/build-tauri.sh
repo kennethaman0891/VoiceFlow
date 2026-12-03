@@ -30,13 +30,23 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "[1/4] Ensuring Whisper model is downloaded ..."
 docker compose -f "$COMPOSE_FILE" run --rm dev \
   bash -c '
+    set -euo pipefail
+    EXPECTED_SHA256="60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
     mkdir -p src-tauri/models
     if [ ! -f src-tauri/models/ggml-base.bin ]; then
-      curl -L -o src-tauri/models/ggml-base.bin \
+      curl -fL -o src-tauri/models/ggml-base.bin \
         https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
-      echo "  ✓ Model downloaded (ggml-base.bin)"
+      if ! echo "$EXPECTED_SHA256  src-tauri/models/ggml-base.bin" | sha256sum -c -; then
+        rm -f src-tauri/models/ggml-base.bin
+        exit 1
+      fi
+      echo "  ✓ Model downloaded and verified (ggml-base.bin)"
     else
-      echo "  ✓ Model already present"
+      if ! echo "$EXPECTED_SHA256  src-tauri/models/ggml-base.bin" | sha256sum -c -; then
+        rm -f src-tauri/models/ggml-base.bin
+        exit 1
+      fi
+      echo "  ✓ Model already present and verified"
     fi
   '
 
