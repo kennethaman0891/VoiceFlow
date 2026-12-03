@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import SettingRow from './SettingRow';
 
 interface GeneralViewProps {
@@ -36,44 +36,6 @@ export default function GeneralView({
   onChange,
   onResetKey,
 }: GeneralViewProps) {
-  const [isRecordingKey, setIsRecordingKey] = useState(false);
-
-  // Shortcut key capturer
-  useEffect(() => {
-    if (!isRecordingKey) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-
-      if (e.key === 'Escape') {
-        setIsRecordingKey(false);
-        return;
-      }
-
-      const modifiers: string[] = [];
-      if (e.metaKey) modifiers.push('Command');
-      if (e.ctrlKey) modifiers.push('Control');
-      if (e.altKey) modifiers.push('Left Option');
-      if (e.shiftKey) modifiers.push('Shift');
-
-      let mainKey = e.key;
-      if (['Control', 'Alt', 'Shift', 'Meta'].includes(mainKey)) {
-        return; // Wait for the trailing non-modifier key
-      }
-
-      if (mainKey === ' ') mainKey = 'Space';
-      if (mainKey.length === 1) mainKey = mainKey.toUpperCase();
-
-      const combo = [...modifiers, mainKey].join(' + ');
-      onChange('transcribeShortcut', combo);
-      setIsRecordingKey(false);
-    };
-
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isRecordingKey, onChange]);
-
   const mics = availableMicrophones.length > 0 
     ? availableMicrophones 
     : ['MacBook Pro Microphone', 'Built-in Audio', 'Default'];
@@ -86,28 +48,29 @@ export default function GeneralView({
         <div className="settings-card">
           <SettingRow
             label="Transcribe Shortcut"
-            tooltip="Hold Option+Space to dictate. Double-tap the Option key for hands-free: VoiceFlow listens until you pause, then inserts the text. Double-tap Option again to insert early. Escape cancels."
-            onReset={() => onResetKey('transcribeShortcut')}
+            tooltip="Fixed to Left Option + Space. Custom shortcut rebinding is not yet available."
+            showReset={false}
           >
             <button
               type="button"
-              className={`shortcut-button ${isRecordingKey ? 'recording' : ''}`}
-              onClick={() => setIsRecordingKey(!isRecordingKey)}
-              title="Click and press key combination to rebind"
+              className="shortcut-button"
+              disabled
+              title="Custom shortcut rebinding is not yet available"
             >
-              {isRecordingKey ? 'Press shortcut (Esc to cancel)...' : settings.transcribeShortcut}
+              {settings.transcribeShortcut}
             </button>
           </SettingRow>
 
           <SettingRow
-            label="Push To Talk"
-            tooltip="Hold the shortcut while speaking; release immediately to transcribe and paste."
+            label="Push To Talk (Coming soon)"
+            tooltip="Hold Option+Space for push-to-talk, or double-tap Option for hands-free. Always enabled in this version."
             showReset={false}
           >
-            <label className="toggle-switch">
+            <label className="toggle-switch" style={{ opacity: 0.55 }}>
               <input
                 type="checkbox"
                 checked={settings.pushToTalk}
+                disabled
                 onChange={(e) => onChange('pushToTalk', e.target.checked)}
               />
               <span className="toggle-slider" />
@@ -176,14 +139,15 @@ export default function GeneralView({
           </SettingRow>
 
           <SettingRow
-            label="Mute While Recording"
-            tooltip="Silences background media playback on your device while you are actively dictating."
+            label="Mute While Recording (Coming soon)"
+            tooltip="Silencing background media playback while dictating is not yet implemented."
             showReset={false}
           >
-            <label className="toggle-switch">
+            <label className="toggle-switch" style={{ opacity: 0.55 }}>
               <input
                 type="checkbox"
                 checked={settings.muteWhileRecording}
+                disabled
                 onChange={(e) => onChange('muteWhileRecording', e.target.checked)}
               />
               <span className="toggle-slider" />
@@ -191,14 +155,15 @@ export default function GeneralView({
           </SettingRow>
 
           <SettingRow
-            label="Audio Feedback"
-            tooltip="Plays a subtle audio chime when dictation begins and completes."
+            label="Audio Feedback (Coming soon)"
+            tooltip="Audio start/stop chimes are not yet implemented."
             showReset={false}
           >
-            <label className="toggle-switch">
+            <label className="toggle-switch" style={{ opacity: 0.55 }}>
               <input
                 type="checkbox"
                 checked={settings.audioFeedback}
+                disabled
                 onChange={(e) => onChange('audioFeedback', e.target.checked)}
               />
               <span className="toggle-slider" />
@@ -206,14 +171,15 @@ export default function GeneralView({
           </SettingRow>
 
           <SettingRow
-            label="Output Device"
-            tooltip="The speaker or headphones used for playing audio feedback cues."
-            onReset={() => onResetKey('outputDevice')}
+            label="Output Device (Coming soon)"
+            tooltip="Output device selection for audio feedback cues is not yet implemented."
+            showReset={false}
           >
-            <div className="select-wrapper">
+            <div className="select-wrapper" style={{ opacity: 0.55 }}>
               <select
                 className="desktop-select"
                 value={settings.outputDevice}
+                disabled
                 onChange={(e) => onChange('outputDevice', e.target.value)}
               >
                 <option value="Default">Default</option>
@@ -227,17 +193,18 @@ export default function GeneralView({
           </SettingRow>
 
           <SettingRow
-            label="Volume"
-            tooltip="Adjust the volume of the audio start and stop cues."
+            label="Volume (Coming soon)"
+            tooltip="Audio feedback volume adjustment is not yet implemented."
             showReset={false}
           >
-            <div className="slider-group">
+            <div className="slider-group" style={{ opacity: 0.55 }}>
               <input
                 type="range"
                 className="desktop-slider"
                 min="0"
                 max="100"
                 value={settings.feedbackVolume}
+                disabled
                 style={{ '--slider-progress': `${settings.feedbackVolume}%` } as React.CSSProperties}
                 onChange={(e) => onChange('feedbackVolume', parseInt(e.target.value, 10))}
               />
