@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { AppStatus, ListedModel } from '../../types';
 
 interface StatusBarProps {
@@ -16,9 +16,6 @@ export default function StatusBar({
   onSelectModel,
   onOpenModelsTab,
 }: StatusBarProps) {
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateMessage, setUpdateMessage] = useState('');
-
   const isModelLoaded = status === 'idle' || status === 'recording' || status === 'hands_free';
   const isBusy = status === 'transcribing' || status === 'cleaning';
   const isError = status === 'error';
@@ -37,16 +34,6 @@ export default function StatusBar({
     }
   };
 
-  const handleCheckUpdates = () => {
-    setCheckingUpdate(true);
-    setUpdateMessage('Checking...');
-    setTimeout(() => {
-      setCheckingUpdate(false);
-      setUpdateMessage('You are on the latest version');
-      setTimeout(() => setUpdateMessage(''), 3000);
-    }, 1200);
-  };
-
   return (
     <footer className="desktop-statusbar">
       <div className="status-left" onClick={onOpenModelsTab} title="Click to view Models">
@@ -60,18 +47,7 @@ export default function StatusBar({
       </div>
 
       <div className="status-right">
-        {updateMessage ? (
-          <span style={{ color: 'var(--df-success)' }}>{updateMessage}</span>
-        ) : (
-          <span
-            className="status-update-link"
-            onClick={handleCheckUpdates}
-            role="button"
-            tabIndex={0}
-          >
-            {checkingUpdate ? 'Checking for updates...' : 'Check for updates'}
-          </span>
-        )}
+        <span>Offline</span>
         <span>•</span>
         <span>v0.2.0</span>
       </div>
