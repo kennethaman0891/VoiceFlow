@@ -40,21 +40,6 @@ final class WhisperEngine: SpeechTranscribing, @unchecked Sendable {
     /// Serializes all access to `context` (init-time loads and transcriptions).
     private let workQueue = DispatchQueue(label: "com.kennethaman.VoiceFlow.whisper", qos: .userInitiated)
 
-    /// C-string holder with process lifetime for whisper_full_params fields
-    /// (`const char *` must outlive the transcription call).
-    private struct ConstantCString: @unchecked Sendable {
-        let pointer: UnsafePointer<CChar>
-
-        init(_ string: String) {
-            pointer = UnsafePointer(strdup(string)!)
-        }
-
-        /// Intentionally never freed: the instance is a static constant and
-        /// lives for the entire process.
-    }
-
-    private static let englishLanguageCode = ConstantCString("en")
-
     // MARK: GGML backend bootstrap
     //
     // The app dynamically links Homebrew's libwhisper (1.9.2) + libggml (0.21.0).
@@ -88,7 +73,9 @@ final class WhisperEngine: SpeechTranscribing, @unchecked Sendable {
             guard !loaded else { return }
             loaded = true
 
-            guard let handle = dlopen("/opt/homebrew/lib/libggml.dylib", RTLD_LAZY | RTLD_LOCAL),
+            let dylibPath = "/opt/homebrew/lib/libggml.dylib"
+            guard FileManager.default.fileExists(atPath: dylibPath),
+                  let handle = dlopen(dylibPath, RTLD_LAZY | RTLD_LOCAL),
                   let symbol = dlsym(handle, "ggml_backend_load_all") else {
                 // If resolution fails, log and continue: whisper_init will surface
                 // its own error if the backend registry is genuinely missing.
@@ -145,18 +132,24 @@ final class WhisperEngine: SpeechTranscribing, @unchecked Sendable {
 
     // MARK: Transcription
 
-    /// Transcribes 16 kHz mono Float32 samples into English text.
+    /// Transcribes 16 kHz mono Float32 samples into text in `languageCode`
+    /// (or auto-detects when `languageCode` is `nil` or `"auto"`).
     ///
     /// Hops to the internal serial queue, so calls from any isolation domain
     /// are safe; concurrent callers queue up behind each other.
     func transcribe(samples: [Float], languageCode: String? = nil) async throws -> String {
-        _ = languageCode
         guard !samples.isEmpty else { return "" }
+
+        let normalizedLanguage = Self.normalizedLanguageCode(languageCode)
 
         return try await withCheckedThrowingContinuation { continuation in
             workQueue.async { [context] in
                 do {
-                    continuation.resume(returning: try Self.runTranscription(context: context, samples: samples))
+                    continuation.resume(returning: try Self.runTranscription(
+                        context: context,
+                        samples: samples,
+                        languageCode: normalizedLanguage
+                    ))
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -164,7 +157,19 @@ final class WhisperEngine: SpeechTranscribing, @unchecked Sendable {
         }
     }
 
-    private static func runTranscription(context: OpaquePointer, samples: [Float]) throws -> String {
+    private static func normalizedLanguageCode(_ languageCode: String?) -> String? {
+        guard let trimmed = languageCode?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.lowercased() != "auto" else {
+            return nil
+        }
+        return trimmed
+            .split(whereSeparator: { $0 == "-" || $0 == "_" })
+            .first
+            .map { String($0).lowercased() }
+    }
+
+    private static func runTranscription(context: OpaquePointer, samples: [Float], languageCode: String?) throws -> String {
         var params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
 
         // Quiet operation: no stdout spam from inside whisper.cpp.
@@ -173,8 +178,7 @@ final class WhisperEngine: SpeechTranscribing, @unchecked Sendable {
         params.print_special = false
         params.print_timestamps = false
 
-        // English-only dictation.
-        params.language = Self.englishLanguageCode.pointer
+        // Use explicit language when provided; otherwise let whisper.cpp auto-detect.
         params.detect_language = false
         params.translate = false
 
@@ -191,8 +195,19 @@ final class WhisperEngine: SpeechTranscribing, @unchecked Sendable {
         // Fast greedy decoding is plenty for short dictation bursts.
         params.greedy.best_of = 1
 
-        let result = samples.withUnsafeBufferPointer { buffer -> Int32 in
-            whisper_full(context, params, buffer.baseAddress, Int32(buffer.count))
+        let result: Int32
+        if let languageCode {
+            result = languageCode.withCString { cLang in
+                params.language = cLang
+                return samples.withUnsafeBufferPointer { buffer in
+                    whisper_full(context, params, buffer.baseAddress, Int32(buffer.count))
+                }
+            }
+        } else {
+            params.language = nil
+            result = samples.withUnsafeBufferPointer { buffer in
+                whisper_full(context, params, buffer.baseAddress, Int32(buffer.count))
+            }
         }
         guard result == 0 else {
             throw WhisperError.transcribeFailed(result)
