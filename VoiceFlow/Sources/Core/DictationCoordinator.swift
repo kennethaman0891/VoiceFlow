@@ -154,6 +154,7 @@ final class DictationCoordinator: ObservableObject {
             loadedModelID = variant
             appState.modelStatus = .ready
         } catch {
+            guard generation == loadGeneration else { return }
             let ggmlName = SpeechModelCatalog.ggmlName(for: variant)
             guard let modelURL = await modelManager.ensureModel(ggmlName, appState: appState) else {
                 return
