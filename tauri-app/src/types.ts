@@ -24,6 +24,7 @@ export interface HardwareProfile {
 }
 
 export interface ModelInfo {
+  id: string;
   name: string;
   filename: string;
   url: string;
@@ -34,6 +35,7 @@ export interface ModelInfo {
 
 /** Model row after the settings window maps the Rust payload. */
 export interface ListedModel {
+  id: string;
   name: string;
   filename: string;
   downloaded: boolean;
