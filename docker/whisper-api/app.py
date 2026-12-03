@@ -11,30 +11,34 @@ Response:
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import os
 import re
 import tempfile
-import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, UploadFile, Form, Request, Depends
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 import uvicorn
 import whisper
 
 # ── Configuration ───────────────────────────────────────────────
-MODEL_NAME: str = os.getenv("WHISPER_MODEL", "base")          # tiny|base|small|medium|large-v3
+MODEL_NAME: str = os.getenv("WHISPER_MODEL", "base")          # tiny|base|small
 MODEL_DEVICE: str = os.getenv("WHISPER_DEVICE", "cpu")       # cpu|cuda
 OUTPUT_DIR: Path = Path(os.getenv("WHISPER_CACHE", "/app/models"))
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+WHISPER_API_TOKEN: str = os.getenv("WHISPER_API_TOKEN", "")
 
 # Security limits
 MAX_FILE_SIZE: int = 50 * 1024 * 1024  # 50 MB
+UPLOAD_CHUNK_SIZE: int = 64 * 1024     # 64 KB
+VALID_MODELS: set[str] = {"tiny", "base", "small"}
 ALLOWED_MIME_TYPES: set[str] = {
     "audio/wav", "audio/x-wav", "audio/wave",
     "audio/mp3", "audio/mpeg",
@@ -72,21 +76,52 @@ limiter = Limiter(key_func=get_remote_address, default_limits=[RATE_LIMIT_DEFAUL
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+_bearer_scheme = HTTPBearer(auto_error=False)
+
+
+async def verify_token(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
+) -> None:
+    """Enforce optional Bearer token auth when WHISPER_API_TOKEN is configured."""
+    if not WHISPER_API_TOKEN:
+        return
+    if credentials is None or not hmac.compare_digest(
+        credentials.credentials.encode("utf-8"),
+        WHISPER_API_TOKEN.encode("utf-8"),
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing authentication token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 # ── Model loading (lazy — on first request) ─────────────────────
 _model: Optional[whisper.Whisper] = None
+_loaded_model_name: Optional[str] = None
+_model_lock: asyncio.Lock = asyncio.Lock()
 
-def get_model() -> whisper.Whisper:
-    global _model
-    if _model is None:
-        print(f"[whisper-api] Loading model '{MODEL_NAME}' on {MODEL_DEVICE} ...")
-        _model = whisper.load_model(MODEL_NAME)
-        print("[whisper-api] Model ready.")
-    return _model
+
+async def get_model(model_name: str = MODEL_NAME) -> whisper.Whisper:
+    """Load or reload the Whisper model safely without blocking the event loop."""
+    global _model, _loaded_model_name
+    async with _model_lock:
+        if _model is None or _loaded_model_name != model_name:
+            print(f"[whisper-api] Loading model '{model_name}' on {MODEL_DEVICE} ...")
+            _model = await asyncio.to_thread(
+                whisper.load_model,
+                model_name,
+                device=MODEL_DEVICE,
+                download_root=str(OUTPUT_DIR),
+            )
+            _loaded_model_name = model_name
+            print("[whisper-api] Model ready.")
+        return _model
 
 # ── Validation helpers ──────────────────────────────────────────
 
 def validate_file(file: UploadFile) -> None:
-    """Validate uploaded file size, MIME type, and extension."""
+    """Validate uploaded file filename, extension, and Content-Type."""
     # Check filename
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided")
@@ -100,12 +135,35 @@ def validate_file(file: UploadFile) -> None:
         )
 
     # Check MIME type (from content-type header)
-    content_type = file.content_type or ""
-    if content_type and content_type not in ALLOWED_MIME_TYPES:
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if not content_type or content_type not in ALLOWED_MIME_TYPES:
         raise HTTPException(
             status_code=400,
             detail=f"MIME type '{content_type}' not allowed. Allowed: {', '.join(sorted(ALLOWED_MIME_TYPES))}"
         )
+
+
+def validate_audio_magic_bytes(header: bytes) -> None:
+    """Verify audio container magic bytes before passing data to ffmpeg."""
+    if len(header) < 4:
+        raise HTTPException(status_code=400, detail="Invalid or truncated audio file")
+
+    is_wav = header.startswith(b"RIFF") and len(header) >= 12 and header[8:12] == b"WAVE"
+    is_mp3 = header.startswith(b"ID3") or (header[0] == 0xFF and (header[1] & 0xE0) == 0xE0)
+    is_flac = header.startswith(b"fLaC")
+    is_ogg = header.startswith(b"OggS")
+    is_mp4 = len(header) >= 12 and header[4:8] == b"ftyp"
+    is_webm_mkv = header.startswith(b"\x1a\x45\xdf\xa3")
+    is_aiff = header.startswith(b"FORM") and len(header) >= 12 and header[8:12] in (b"AIFF", b"AIFC")
+
+    if not (is_wav or is_mp3 or is_flac or is_ogg or is_mp4 or is_webm_mkv or is_aiff):
+        raise HTTPException(status_code=400, detail="Invalid or unrecognized audio file format")
+
+
+def validate_model_name(model: str) -> None:
+    """Restrict model selection to models that fit within container memory."""
+    if model not in VALID_MODELS:
+        raise HTTPException(status_code=400, detail=f"Invalid model. Choose from: {', '.join(sorted(VALID_MODELS))}")
 
 def validate_language(language: Optional[str]) -> None:
     """Accept a short BCP-47-ish code and nothing that could be a path or prompt."""
@@ -131,12 +189,64 @@ def sanitize_filename(filename: str) -> str:
         name = name[:255]
     return name
 
+async def stream_upload_to_tempfile(file: UploadFile) -> str:
+    """Stream upload in chunks, enforce MAX_FILE_SIZE and audio magic bytes, return temp path."""
+    safe_suffix = Path(sanitize_filename(file.filename or "")).suffix
+    if safe_suffix not in ALLOWED_EXTENSIONS:
+        safe_suffix = ".wav"
+
+    tmp = tempfile.NamedTemporaryFile(suffix=safe_suffix, delete=False)
+    total_size = 0
+    header_checked = False
+    try:
+        while True:
+            chunk = await file.read(UPLOAD_CHUNK_SIZE)
+            if not chunk:
+                break
+            total_size += len(chunk)
+            if total_size > MAX_FILE_SIZE:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File too large. Maximum size: {MAX_FILE_SIZE // (1024*1024)} MB",
+                )
+            if not header_checked:
+                validate_audio_magic_bytes(chunk[:64])
+                header_checked = True
+            tmp.write(chunk)
+
+        if total_size == 0:
+            raise HTTPException(status_code=400, detail="Empty file")
+
+        tmp.close()
+        return tmp.name
+    except Exception:
+        tmp.close()
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+        raise
+
+
+def format_segments(result: dict) -> list[dict]:
+    """Normalize Whisper segments for JSON responses."""
+    return [
+        {
+            "start": round(s["start"], 2),
+            "end": round(s["end"], 2),
+            "text": s["text"].strip(),
+        }
+        for s in result.get("segments", [])
+    ]
+
+
 # ── Endpoints ───────────────────────────────────────────────────
 
 @app.get("/health")
 async def health() -> dict[str, str]:
-    status = "loaded" if _model is not None else "loading"
-    return {"status": status, "model": MODEL_NAME, "device": MODEL_DEVICE}
+    status_str = "loaded" if _model is not None else "loading"
+    return {"status": status_str, "model": _loaded_model_name or MODEL_NAME, "device": MODEL_DEVICE}
+
 
 @app.post("/transcribe")
 @limiter.limit(RATE_LIMIT_TRANSCRIBE)
@@ -147,78 +257,44 @@ async def transcribe(
     language: Optional[str] = Form(None),
     task: str = Form("transcribe"),
     temperature: float = Form(0.0),
+    _: None = Depends(verify_token),
 ):
     """Transcribe an audio file. Returns text + optional segments."""
-    # Validate file
     validate_file(file)
+    validate_model_name(model)
 
-    # Validate model name
-    valid_models = {"tiny", "base", "small", "medium", "large-v3", "large-v2", "large-v1"}
-    if model not in valid_models:
-        raise HTTPException(status_code=400, detail=f"Invalid model. Choose from: {', '.join(sorted(valid_models))}")
-
-    # Validate task
     if task not in ("transcribe", "translate"):
         raise HTTPException(status_code=400, detail="Task must be 'transcribe' or 'translate'")
 
-    # Validate temperature
     if not 0.0 <= temperature <= 1.0:
         raise HTTPException(status_code=400, detail="Temperature must be between 0.0 and 1.0")
 
     validate_language(language)
 
-    # Read file with size limit
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail=f"File too large. Maximum size: {MAX_FILE_SIZE // (1024*1024)} MB")
-    if len(content) == 0:
-        raise HTTPException(status_code=400, detail="Empty file")
-
-    # Sanitize filename for temp file
-    safe_suffix = Path(sanitize_filename(file.filename)).suffix
-    if safe_suffix not in ALLOWED_EXTENSIONS:
-        safe_suffix = ".wav"
-
-    tmp = tempfile.NamedTemporaryFile(suffix=safe_suffix, delete=False)
+    tmp_path = await stream_upload_to_tempfile(file)
     try:
-        tmp.write(content)
-        tmp.close()
-
-        whisp = get_model()
-        # Reload model if different one requested
-        if whisp.model_name != model:
-            global _model
-            _model = whisper.load_model(model)
-
-        result = whisp.transcribe(
-            tmp.name,
+        whisp = await get_model(model)
+        result = await asyncio.to_thread(
+            whisp.transcribe,
+            tmp_path,
             language=language,
             task=task,
             temperature=temperature,
             word_timestamps=(task == "translate"),
         )
 
-        text = result["text"].strip()
-        segments = [
-            {
-                "start": round(s["start"], 2),
-                "end": round(s["end"], 2),
-                "text": s["text"].strip(),
-            }
-            for s in result.get("segments", [])
-        ]
-
         return {
-            "text": text,
+            "text": result["text"].strip(),
             "language": result.get("language", language or "auto"),
-            "segments": segments,
+            "segments": format_segments(result),
             "duration_seconds": round(result.get("duration", 0), 2),
         }
     finally:
         try:
-            os.unlink(tmp.name)
+            os.unlink(tmp_path)
         except OSError:
             pass
+
 
 @app.post("/transcribe-streaming")
 @limiter.limit(RATE_LIMIT_TRANSCRIBE)
@@ -228,60 +304,32 @@ async def transcribe_streaming(
     model: str = Form("base"),
     language: Optional[str] = Form(None),
     chunk_length: float = Form(30.0),
+    _: None = Depends(verify_token),
 ):
     """Streaming-style transcription — returns segments as they become available."""
-    # Validate file
     validate_file(file)
-
-    # Validate model name
-    valid_models = {"tiny", "base", "small", "medium", "large-v3", "large-v2", "large-v1"}
-    if model not in valid_models:
-        raise HTTPException(status_code=400, detail=f"Invalid model. Choose from: {', '.join(sorted(valid_models))}")
+    validate_model_name(model)
     validate_language(language)
     validate_chunk_length(chunk_length)
 
-    # Read file with size limit
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail=f"File too large. Maximum size: {MAX_FILE_SIZE // (1024*1024)} MB")
-    if len(content) == 0:
-        raise HTTPException(status_code=400, detail="Empty file")
-
-    # Sanitize filename for temp file
-    safe_suffix = Path(sanitize_filename(file.filename)).suffix
-    if safe_suffix not in ALLOWED_EXTENSIONS:
-        safe_suffix = ".wav"
-
-    tmp = tempfile.NamedTemporaryFile(suffix=safe_suffix, delete=False)
+    tmp_path = await stream_upload_to_tempfile(file)
     try:
-        tmp.write(content)
-        tmp.close()
-
-        whisp = get_model()
-        if whisp.model_name != model:
-            global _model
-            _model = whisper.load_model(model)
-
-        result = whisp.transcribe(
-            tmp.name,
+        whisp = await get_model(model)
+        result = await asyncio.to_thread(
+            whisp.transcribe,
+            tmp_path,
             language=language,
-            chunk_length_s=chunk_length,
-            batch_size=16,
-            conditionally_preprocess=False,
+            task="transcribe",
+            condition_on_previous_text=False,
         )
 
-        segments = [
-            {
-                "start": round(s["start"], 2),
-                "end": round(s["end"], 2),
-                "text": s["text"].strip(),
-            }
-            for s in result.get("segments", [])
-        ]
-        return {"text": result["text"].strip(), "segments": segments}
+        return {
+            "text": result["text"].strip(),
+            "segments": format_segments(result),
+        }
     finally:
         try:
-            os.unlink(tmp.name)
+            os.unlink(tmp_path)
         except OSError:
             pass
 
