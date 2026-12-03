@@ -11,11 +11,21 @@ final class MeetingMarkdownWriter: ObservableObject {
 
     /// Returns the directory where meeting markdown files are stored.
     func meetingsDirectory() -> URL? {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("VoiceFlow")
-            .appendingPathComponent("meetings")
+        guard var appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("VoiceFlow", isDirectory: true)
+            .appendingPathComponent("meetings", isDirectory: true) else {
+            return nil
+        }
 
-        try? FileManager.default.createDirectory(at: appSupport!, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: appSupport,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupport.path)
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? appSupport.setResourceValues(resourceValues)
         return appSupport
     }
 
@@ -31,10 +41,14 @@ final class MeetingMarkdownWriter: ObservableObject {
             + "-" + sanitizeFilename(transcript.meetingName)
             + ".md"
 
-        let fileURL = directory.appendingPathComponent(filename)
+        var fileURL = directory.appendingPathComponent(filename)
         let content = transcript.formattedOutput
 
         try content.write(to: fileURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? fileURL.setResourceValues(resourceValues)
         return fileURL
     }
 
@@ -74,8 +88,15 @@ final class MeetingMarkdownWriter: ObservableObject {
     // MARK: - Private
 
     private func sanitizeFilename(_ name: String) -> String {
+        let stripped = name
+            .replacingOccurrences(of: "..", with: "-")
+            .unicodeScalars
+            .filter { !CharacterSet.controlCharacters.contains($0) }
+        var cleaned = String(String.UnicodeScalarView(stripped))
         let invalidChars = CharacterSet(charactersIn: "/\\:*?\"<>|")
-        return name.components(separatedBy: invalidChars).joined(separator: "-")
+        cleaned = cleaned.components(separatedBy: invalidChars).joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".- ").union(.whitespacesAndNewlines))
+        return cleaned.isEmpty ? "meeting" : cleaned
     }
 
     private func parse(markdown: String, url: URL) -> MeetingTranscript {
@@ -180,8 +201,8 @@ struct SavedMeeting: Identifiable, Equatable {
     let fileName: String
     let modificationDate: Date
 
-    var id: UUID {
-        UUID(uuidString: fileName) ?? UUID()
+    var id: URL {
+        url
     }
 
     var title: String {
