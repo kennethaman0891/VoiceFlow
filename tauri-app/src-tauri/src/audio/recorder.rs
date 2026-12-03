@@ -7,6 +7,18 @@ use std::time::Duration;
 
 pub type AudioChunkCallback = Arc<dyn Fn(&[f32]) + Send + Sync + 'static>;
 
+/// Maximum number of 16 kHz mono samples retained per recording (15 minutes).
+pub const MAX_RECORDING_SAMPLES: usize = 16_000 * 60 * 15;
+
+fn append_capped_samples(buf: &mut Vec<f32>, chunk: &[f32], max_len: usize) {
+    let remaining = max_len.saturating_sub(buf.len());
+    if remaining == 0 {
+        return;
+    }
+    let to_copy = chunk.len().min(remaining);
+    buf.extend_from_slice(&chunk[..to_copy]);
+}
+
 /// Thread-safe audio recorder using cpal
 pub struct AudioRecorder {
     /// Current device (if any)
@@ -217,7 +229,8 @@ impl AudioRecorder {
                         if let Some(ref cb) = callback {
                             cb(&resampled);
                         }
-                        samples.lock().unwrap().extend_from_slice(&resampled);
+                        let mut guard = samples.lock().unwrap_or_else(|e| e.into_inner());
+                        append_capped_samples(&mut guard, &resampled, MAX_RECORDING_SAMPLES);
                     },
                     move |err| {
                         log::error!("Audio input stream error: {}", err);
@@ -255,7 +268,8 @@ impl AudioRecorder {
                         if let Some(ref cb) = callback {
                             cb(&resampled);
                         }
-                        samples.lock().unwrap().extend_from_slice(&resampled);
+                        let mut guard = samples.lock().unwrap_or_else(|e| e.into_inner());
+                        append_capped_samples(&mut guard, &resampled, MAX_RECORDING_SAMPLES);
                     },
                     move |err| {
                         log::error!("Audio input stream error: {}", err);
@@ -289,5 +303,27 @@ impl AudioRecorder {
     /// Check if currently recording
     pub fn is_recording(&self) -> bool {
         self.is_recording.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{append_capped_samples, MAX_RECORDING_SAMPLES};
+
+    #[test]
+    fn max_recording_samples_is_fifteen_minutes_at_16khz() {
+        assert_eq!(MAX_RECORDING_SAMPLES, 14_400_000);
+    }
+
+    #[test]
+    fn append_capped_samples_enforces_limit() {
+        let mut buf = vec![0.1f32; 8];
+        append_capped_samples(&mut buf, &[0.2, 0.3, 0.4, 0.5], 10);
+        assert_eq!(buf.len(), 10);
+        assert_eq!(&buf[8..], &[0.2, 0.3]);
+
+        // Further appends are ignored once at cap
+        append_capped_samples(&mut buf, &[0.9, 0.9], 10);
+        assert_eq!(buf.len(), 10);
     }
 }
