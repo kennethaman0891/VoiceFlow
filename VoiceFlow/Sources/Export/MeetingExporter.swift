@@ -35,28 +35,20 @@ final class MeetingExporter: ObservableObject {
 
     /// Export a meeting transcript to the specified format.
     func export(_ transcript: MeetingTranscript, format: ExportFormat) async throws -> URL {
-        let content: String
+        let filename = exportFilename(for: transcript, format: format)
 
         switch format {
         case .markdown:
-            content = transcript.formattedOutput
+            return try saveData(Data(transcript.formattedOutput.utf8), filename: filename)
         case .text:
-            content = extractPlainText(from: transcript)
+            return try saveData(Data(extractPlainText(from: transcript).utf8), filename: filename)
         case .json:
             let data = try JSONEncoder().encode(transcript)
-            content = String(decoding: data, as: UTF8.self)
+            return try saveData(data, filename: filename)
         case .pdf:
-            content = transcript.formattedOutput
+            let pdfData = renderPDFData(from: extractPlainText(from: transcript))
+            return try saveData(pdfData, filename: filename)
         }
-
-        let filename = exportFilename(for: transcript, format: format)
-        let url = try saveContent(content, filename: filename)
-
-        if format == .pdf {
-            return try await convertToPDF(at: url)
-        }
-
-        return url
     }
 
     /// Share a meeting using the system share sheet.
@@ -73,20 +65,46 @@ final class MeetingExporter: ObservableObject {
 
     // MARK: - Private
 
-    private func exportFilename(for transcript: MeetingTranscript, format: ExportFormat) -> String {
+    func exportFilename(for transcript: MeetingTranscript, format: ExportFormat) -> String {
         let dateFormatter = DateFormatter()
         dateFormatter.dateFormat = "yyyy-MM-dd-HHmmss"
         let timestamp = dateFormatter.string(from: transcript.startDate)
-        let sanitized = transcript.meetingName
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: "\\", with: "-")
+        let sanitized = Self.sanitizeFilenameComponent(transcript.meetingName)
         return "\(timestamp)-\(sanitized).\(format.fileExtension)"
     }
 
-    private func saveContent(_ content: String, filename: String) throws -> URL {
+    static func sanitizeFilenameComponent(_ raw: String) -> String {
+        let withoutTraversal = raw.replacingOccurrences(of: "..", with: "-")
+        let scalars = withoutTraversal.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        let noControl = String(String.UnicodeScalarView(scalars))
+        let invalidChars = CharacterSet(charactersIn: "/\\:*?\"<>|")
+        var cleaned = noControl.components(separatedBy: invalidChars).joined(separator: "-")
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: ".- ").union(.whitespacesAndNewlines))
+        return cleaned.isEmpty ? "meeting" : cleaned
+    }
+
+    static func uniqueDestinationURL(in directory: URL, filename: String, fileManager: FileManager = .default) -> URL {
+        let candidate = directory.appendingPathComponent(filename)
+        guard fileManager.fileExists(atPath: candidate.path) else {
+            return candidate
+        }
+        let ext = candidate.pathExtension
+        let stem = candidate.deletingPathExtension().lastPathComponent
+        var index = 1
+        while true {
+            let nextName = ext.isEmpty ? "\(stem)-\(index)" : "\(stem)-\(index).\(ext)"
+            let nextURL = directory.appendingPathComponent(nextName)
+            if !fileManager.fileExists(atPath: nextURL.path) {
+                return nextURL
+            }
+            index += 1
+        }
+    }
+
+    private func saveData(_ data: Data, filename: String) throws -> URL {
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
-        let url = downloads.appendingPathComponent(filename)
-        try content.write(to: url, atomically: true, encoding: .utf8)
+        let url = Self.uniqueDestinationURL(in: downloads, filename: filename)
+        try data.write(to: url, options: .atomic)
         return url
     }
 
@@ -110,10 +128,12 @@ final class MeetingExporter: ObservableObject {
         return text
     }
 
-    private func convertToPDF(at fileURL: URL) async throws -> URL {
-        // In production, use WKWebView or AppKit to render HTML to PDF
-        // For now, return the markdown file (users can convert manually)
-        return fileURL
+    private func renderPDFData(from text: String) -> Data {
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 540, height: 720))
+        textView.string = text
+        textView.font = NSFont.systemFont(ofSize: 12)
+        textView.sizeToFit()
+        return textView.dataWithPDF(inside: textView.bounds)
     }
 
     private func showShareSheet(items: [Any]) {
