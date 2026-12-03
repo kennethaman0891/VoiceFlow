@@ -39,6 +39,7 @@ export default function DesktopApp() {
   const [models, setModels] = useState<ListedModel[]>([]);
   const [isDownloading, setIsDownloading] = useState<Record<string, boolean>>({});
   const [availableMicrophones, setAvailableMicrophones] = useState<string[]>([]);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<DesktopSettingsState>({
     language: 'en',
@@ -85,7 +86,7 @@ export default function DesktopApp() {
           }));
         }
       })
-      .catch(console.error);
+      .catch((e) => setErrorBanner(`Failed to load settings: ${String(e)}`));
 
     // 2. Fetch available microphones
     invoke<string[]>('list_microphones')
@@ -94,12 +95,12 @@ export default function DesktopApp() {
           setAvailableMicrophones(mics);
         }
       })
-      .catch(console.error);
+      .catch((e) => setErrorBanner(`Failed to list microphones: ${String(e)}`));
 
     // 3. Profile Hardware
     invoke<HardwareProfile>('profile_hardware')
       .then((hw) => setHardware(hw))
-      .catch(console.error);
+      .catch((e) => setErrorBanner(`Failed to profile hardware: ${String(e)}`));
 
     // 4. Fetch Models
     loadModels();
@@ -113,7 +114,7 @@ export default function DesktopApp() {
       .then((items) => {
         if (Array.isArray(items)) setTranscript(items);
       })
-      .catch(console.error);
+      .catch((e) => setErrorBanner(`Failed to load history: ${String(e)}`));
 
     const unlistenTranscript = listen('transcript', (event: any) => {
       const text = event.payload as string;
@@ -131,6 +132,7 @@ export default function DesktopApp() {
   const loadModels = async () => {
     try {
       const raw = await invoke<Array<{
+        id: string;
         name: string;
         filename: string;
         downloaded: boolean;
@@ -141,6 +143,7 @@ export default function DesktopApp() {
       }>>('get_models');
 
       const mapped: ListedModel[] = raw.map((m) => ({
+        id: m.id,
         name: m.name,
         filename: m.filename,
         downloaded: !!m.downloaded,
@@ -151,12 +154,13 @@ export default function DesktopApp() {
 
       setModels(mapped);
     } catch (e) {
-      console.error('Failed to load models:', e);
+      setErrorBanner(`Failed to load models: ${String(e)}`);
     }
   };
 
   const persistSettings = async (nextSettings: DesktopSettingsState) => {
     setSettings(nextSettings);
+    setErrorBanner(null);
     try {
       await invoke('update_settings', {
         settings: {
@@ -179,7 +183,7 @@ export default function DesktopApp() {
         },
       });
     } catch (e) {
-      console.error('Failed to update settings:', e);
+      setErrorBanner(`Failed to update settings: ${String(e)}`);
     }
   };
 
@@ -204,22 +208,14 @@ export default function DesktopApp() {
     handleSettingChange('whisperModel', modelId);
   };
 
-  const handleDownloadModel = async (
-    url: string,
-    filename: string,
-    _sizeMb: number,
-    sha256?: string
-  ) => {
+  const handleDownloadModel = async (modelId: string, filename: string) => {
+    setErrorBanner(null);
     setIsDownloading((prev) => ({ ...prev, [filename]: true }));
     try {
-      await invoke('download_model', {
-        url,
-        filename,
-        expectedSha256: sha256 ?? null,
-      });
+      await invoke('download_model', { modelId });
       await loadModels();
     } catch (e) {
-      console.error('Model download failed:', e);
+      setErrorBanner(`Model download failed: ${String(e)}`);
     } finally {
       setIsDownloading((prev) => ({ ...prev, [filename]: false }));
     }
@@ -241,6 +237,33 @@ export default function DesktopApp() {
         <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} />
 
         <main className="desktop-content">
+          {errorBanner && (
+            <div
+              role="alert"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                padding: '10px 14px',
+                marginBottom: '14px',
+                borderRadius: '8px',
+                background: 'rgba(239, 68, 68, 0.14)',
+                border: '1px solid rgba(239, 68, 68, 0.4)',
+                color: '#fecaca',
+                fontSize: '13px',
+              }}
+            >
+              <span>{errorBanner}</span>
+              <button
+                type="button"
+                className="action-btn-sm"
+                onClick={() => setErrorBanner(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {activeTab === 'general' && (
             <GeneralView
               settings={settings}
@@ -275,7 +298,9 @@ export default function DesktopApp() {
               transcript={transcript}
               onClearHistory={() => {
                 setTranscript([]);
-                invoke('clear_history').catch(console.error);
+                invoke('clear_history').catch((e) =>
+                  setErrorBanner(`Failed to clear history: ${String(e)}`)
+                );
               }}
             />
           )}
