@@ -93,9 +93,12 @@ final class TextCleanupManager: ObservableObject {
 
         let prompt = buildPrompt(for: mode, text: text)
 
+        let envModel = ProcessInfo.processInfo.environment["OLLAMA_MODEL"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = (envModel?.isEmpty == false ? envModel! : "phi-3.5-mini:q4_K_M")
+
         do {
             let response = try await ollamaClient.generate(
-                model: "qwen2.5:7b",
+                model: model,
                 prompt: prompt,
                 text: ""
             )
