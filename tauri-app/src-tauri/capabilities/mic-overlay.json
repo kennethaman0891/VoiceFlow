@@ -1,0 +1,20 @@
+{
+  "identifier": "mic-overlay",
+  "description": "Minimal capability for the VoiceFlow floating HUD overlay",
+  "windows": [
+    "mic-overlay*"
+  ],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
+    "core:window:allow-outer-position",
+    "core:window:allow-inner-position",
+    "core:window:allow-set-ignore-cursor-events",
+    "core:window:allow-hide",
+    "core:window:allow-show"
+  ]
+}
