@@ -17,7 +17,8 @@ enum PasteResult: Equatable {
 /// Saves and restores the clipboard around the paste operation to avoid clobbering user data.
 /// Requires Accessibility permission for CGEvent posting.
 /// Includes clipboard safety: confirmation for large content, auto-clear timeout.
-final class TextPaster: @unchecked Sendable {
+@MainActor
+final class TextPaster {
 
     struct PasteSession {
         let targetApplication: PasteTargetApplication?
@@ -121,7 +122,7 @@ final class TextPaster: @unchecked Sendable {
         let originalClipboard = ClipboardState.save()
 
         // One pasteboard item, marked concealed so clipboard managers skip it.
-        _ = writeConcealed(text)
+        let writtenChangeCount = writeConcealed(text)
 
         onPasteStart?()
 
@@ -131,9 +132,9 @@ final class TextPaster: @unchecked Sendable {
         // Simulate Cmd+V
         simulatePaste()
 
-        // Restore clipboard after delay
+        // Restore clipboard after delay unless the user copied something else meanwhile
         try? await Task.sleep(nanoseconds: UInt64(Self.postKeystrokeDelay * 1_000_000_000))
-        ClipboardState.restore(originalClipboard)
+        ClipboardState.restore(originalClipboard, expectedChangeCount: writtenChangeCount)
 
         let session = PasteSession(
             targetApplication: targetApp,
@@ -228,19 +229,21 @@ final class TextPaster: @unchecked Sendable {
 
     /// Password fields use the secure-text role or subrole. Refusing them here
     /// also blocks the clipboard fallback, which would otherwise type Cmd+V.
+    /// Fails closed if Accessibility trust is missing or the focused element
+    /// role cannot be read.
     private func focusedElementIsSecure() -> Bool {
-        guard AXIsProcessTrusted() else { return false }
+        guard AXIsProcessTrusted() else { return true }
         let system = AXUIElementCreateSystemWide()
         var focusedRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
               let focusedRef else {
-            return false
+            return true
         }
         let element = focusedRef as! AXUIElement
-        return SensitiveTargetPolicy.isSecureField(
-            role: copyAXString(element, attribute: kAXRoleAttribute),
-            subrole: copyAXString(element, attribute: kAXSubroleAttribute)
-        )
+        let role = copyAXString(element, attribute: kAXRoleAttribute)
+        let subrole = copyAXString(element, attribute: kAXSubroleAttribute)
+        guard role != nil || subrole != nil else { return true }
+        return SensitiveTargetPolicy.isSecureField(role: role, subrole: subrole)
     }
 
     private func copyAXString(_ element: AXUIElement, attribute: String) -> String? {
@@ -299,33 +302,41 @@ final class TextPaster: @unchecked Sendable {
 
 struct ClipboardState {
     let items: [[(NSPasteboard.PasteboardType, Data)]]
+    let changeCount: Int
     var stringValue: String? {
         items.first?.first { $0.0 == .string }.flatMap { String(data: $0.1, encoding: .utf8) }
     }
 
     static func save() -> ClipboardState {
         let pb = NSPasteboard.general
-        let types = pb.types ?? []
-        var items: [[(NSPasteboard.PasteboardType, Data)]] = []
-
-        for type in types {
-            if let data = pb.data(forType: type) {
-                items.append([(type, data)])
+        let pasteboardItems = pb.pasteboardItems ?? []
+        let items: [[(NSPasteboard.PasteboardType, Data)]] = pasteboardItems.compactMap { pbItem in
+            let representations: [(NSPasteboard.PasteboardType, Data)] = pbItem.types.compactMap { type in
+                guard let data = pbItem.data(forType: type) else { return nil }
+                return (type, data)
             }
+            return representations.isEmpty ? nil : representations
         }
 
-        return ClipboardState(items: items)
+        return ClipboardState(items: items, changeCount: pb.changeCount)
     }
 
-    static func restore(_ state: ClipboardState?) {
+    static func restore(_ state: ClipboardState?, expectedChangeCount: Int? = nil) {
         guard let state else { return }
         let pb = NSPasteboard.general
-        pb.clearContents()
-
-        for item in state.items {
-            for (type, data) in item {
-                pb.setData(data, forType: type)
-            }
+        if let expectedChangeCount, pb.changeCount != expectedChangeCount {
+            return
         }
+        pb.clearContents()
+        guard !state.items.isEmpty else { return }
+
+        let restoredItems: [NSPasteboardItem] = state.items.map { representations in
+            let item = NSPasteboardItem()
+            for (type, data) in representations {
+                item.setData(data, forType: type)
+            }
+            return item
+        }
+        pb.writeObjects(restoredItems)
     }
 }
