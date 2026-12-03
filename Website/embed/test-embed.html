@@ -91,7 +91,7 @@ window.VOICEFLOW_CONFIG = {
         <h3 style='color:#7DD3FC'>Sandboxed Iframe Embed</h3>
         <p style='color:#9BA3B7'>This simulates a cross-origin iframe with sandbox attributes.</p>
         <script>
-          window.VOICEFLOW_CONFIG = { assetsUrl: '/', allowedOrigins: ['*'], debug: true };
+          window.VOICEFLOW_CONFIG = { assetsUrl: '/', allowedOrigins: ['http://localhost:8080', 'http://127.0.0.1:8080'], debug: true };
         <\/script>
         <script src='/embed/voiceflow-embed.js' defer><\/script>
         </body></html>
@@ -107,9 +107,9 @@ window.VOICEFLOW_CONFIG = {
       <span class="scenario">Touch Optimized</span>
       <p class="note">Resize browser to <code><=480px</code> width to see bottom-sheet mode. Launch button becomes full-width bar.</p>
       <div style="display:flex;gap:1rem;flex-wrap:wrap;margin-top:1rem;">
-        <a class="btn" href="#" onclick="window.open('about:blank','_blank').document.write(`<!DOCTYPE html><html><head><meta name=viewport content='width=375,initial-scale=1'><title>Mobile Test</title></head><body style=background:#0A0E14;padding:20px><script>window.VOICEFLOW_CONFIG={debug:true}<\/script><script src='/embed/voiceflow-embed.js' defer><\/script></body></html>`);return false;">Test 375px (iPhone)</a>
-        <a class="btn" href="#" onclick="window.open('about:blank','_blank').document.write(`<!DOCTYPE html><html><head><meta name=viewport content='width=428,initial-scale=1'><title>Mobile Test</title></head><body style=background:#0A0E14;padding:20px><script>window.VOICEFLOW_CONFIG={debug:true}<\/script><script src='/embed/voiceflow-embed.js' defer><\/script></body></html>`);return false;">Test 428px (iPhone Pro)</a>
-        <a class="btn" href="#" onclick="window.open('about:blank','_blank').document.write(`<!DOCTYPE html><html><head><meta name=viewport content='width=320,initial-scale=1'><title>Mobile Test</title></head><body style=background:#0A0E14;padding:20px><script>window.VOICEFLOW_CONFIG={debug:true}<\/script><script src='/embed/voiceflow-embed.js' defer><\/script></body></html>`);return false;">Test 320px (Small)</a>
+        <button class="btn" type="button" data-mobile-width="375">Test 375px (iPhone)</button>
+        <button class="btn" type="button" data-mobile-width="428">Test 428px (iPhone Pro)</button>
+        <button class="btn" type="button" data-mobile-width="320">Test 320px (Small)</button>
       </div>
     </section>
 
@@ -166,6 +166,33 @@ window.VOICEFLOW_CONFIG = {
     </section>
 
   </div>
+
+  <!-- Mobile viewport test launcher (Blob URL + addEventListener, no inline onclick) -->
+  <script>
+    (function () {
+      var scriptUrl = new URL('/embed/voiceflow-embed.js', window.location.href).href;
+      var assetsUrl = new URL('/', window.location.href).href;
+      document.querySelectorAll('[data-mobile-width]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var width = parseInt(btn.getAttribute('data-mobile-width'), 10) || 375;
+          var html = [
+            '<!DOCTYPE html><html><head>',
+            '<meta charset="UTF-8">',
+            '<meta name="viewport" content="width=' + width + ',initial-scale=1">',
+            '<title>Mobile Test (' + width + 'px)</title>',
+            '</head><body style="background:#0A0E14;padding:20px">',
+            '<script>window.VOICEFLOW_CONFIG={assetsUrl:' + JSON.stringify(assetsUrl) + ',debug:true};<\/script>',
+            '<script src="' + scriptUrl + '" defer><\/script>',
+            '</body></html>'
+          ].join('');
+          var blob = new Blob([html], { type: 'text/html' });
+          var url = URL.createObjectURL(blob);
+          window.open(url, '_blank', 'noopener');
+          setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+        });
+      });
+    })();
+  </script>
 
   <!-- Load the embed widget -->
   <script>

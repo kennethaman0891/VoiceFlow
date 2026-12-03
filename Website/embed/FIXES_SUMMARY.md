@@ -40,8 +40,8 @@ window.VOICEFLOW_CONFIG = {
 
 **Solution**:
 - `validateEmbedOrigin()` checks script origin vs parent origin
-- `isAllowedOrigin()` validates against `allowedOrigins` allowlist
-- Supports exact origins, wildcards (`*`), and RegExp patterns
+- `isAllowedOrigin()` validates against `allowedOrigins` using exact normalized `new URL(allowed).origin` comparison
+- Wildcards (`*`) and `RegExp` patterns are rejected to prevent overly broad origin matching
 - Graceful fallback: continues working with limited features, warns in debug mode
 - postMessage handler only processes messages from allowed origins
 
@@ -59,7 +59,7 @@ window.VOICEFLOW_CONFIG = {
 **Problem**: Generic "not installed" message without actionable guidance.
 
 **Solution**:
-- `buildNotInstalledMessage()` generates context-aware error HTML
+- `buildNotInstalledMessage()` constructs safe DOM nodes (`document.createElement` + `textContent`) without `innerHTML`
 - Shows exact expected asset paths when `assetsUrl`/`baseUrl` configured
 - Provides copy-paste configuration examples
 - Links to `setup-offline-stt.sh` for local development
@@ -96,8 +96,8 @@ window.VOICEFLOW_CONFIG = {
 
 **Solution**:
 - `handleMessage(event)` validates `event.origin` against `allowedOrigins`
-- Supported actions: `open`, `close`, `startDictation`, `stopDictation`, `getTranscript`, `clearTranscript`
-- Parent notified on ready: `postMessage({ type: 'voiceflow', action: 'ready' }, '*')` (only when validated)
+- Supported actions: `open`, `close`, `stopDictation`, `clearTranscript` (always allowed for validated origins); `startDictation` and `getTranscript` require explicit `VOICEFLOW_CONFIG.allowRemoteControl === true` opt-in (default `false`)
+- Parent notified on ready: `postMessage({ type: 'voiceflow', action: 'ready' }, targetOrigin)` for both same-origin and validated cross-origin iframes (never `'*'`)
 - All responses sent to `event.origin` (not `*`)
 
 ---
@@ -117,7 +117,8 @@ window.VOICEFLOW_CONFIG = {
   assetsUrl: "",                   // Explicit assets URL for CDN hosting
   
   // NEW: Security
-  allowedOrigins: [],              // Allowlist for postMessage (origins, "*", or RegExp)
+  allowedOrigins: [],              // Explicit origin URLs for postMessage ('*' and RegExp rejected)
+  allowRemoteControl: false,       // Opt-in for remote startDictation / getTranscript via postMessage
   nonce: "",                       // CSP nonce for style injection
   
   // NEW: Mobile responsiveness
