@@ -46,8 +46,6 @@
     <!-- Allow JIT for WebView (required for Tauri) -->
     <key>com.apple.security.cs.allow-jit</key>
     <true/>
-    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-    <true/>
 
     <!-- Disable debugging for production -->
     <key>com.apple.security.get-task-allow</key>
@@ -56,13 +54,5 @@
     <!-- No child processes -->
     <key>com.apple.security.inherit</key>
     <false/>
-
-    <!-- Allow Apple Events for hotkey/accessibility integration -->
-    <key>com.apple.security.automation.apple-events</key>
-    <true/>
-
-    <!-- Scripting targets (for text insertion) -->
-    <key>com.apple.security.scripting-targets</key>
-    <dict/>
 </dict>
 </plist>
