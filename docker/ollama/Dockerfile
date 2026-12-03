@@ -19,7 +19,7 @@
 #   docker run -d -p 11434:11434 #     -v voiceflow-ollama-data:/root/.ollama #     --name voiceflow-ollama #     voiceflow/ollama
 # ============================================================
 
-FROM ollama/ollama:latest
+FROM ollama/ollama:0.5.7
 
 # Create non-root user (ollama user may already exist, check and create if needed)
 RUN if ! id -u ollama >/dev/null 2>&1; then         groupadd -r ollama && useradd -r -g ollama -d /home/ollama -s /sbin/nologin ollama;     fi &&     mkdir -p /home/ollama/.ollama/models && chown -R ollama:ollama /home/ollama

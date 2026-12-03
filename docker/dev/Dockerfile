@@ -26,28 +26,43 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8
 
 # ── System dependencies (Tauri + Rust + Node) ──────────────────
-RUN apt-get update && apt-get install -y --no-install-recommends     # Tauri / WebKit
-    libwebkit2gtk-4.1-dev     libayatana-appindicator3-dev     librsvg2-dev     libssl-dev     libasound2-dev     libxdo-dev     xdotool     # Build tools
-    build-essential     curl     git     pkg-config     cmake     make     # Runtime
-    ca-certificates     dbus     wget     unzip     && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libwebkit2gtk-4.1-dev \
+    libayatana-appindicator3-dev \
+    librsvg2-dev \
+    libssl-dev \
+    libasound2-dev \
+    libxdo-dev \
+    xdotool \
+    build-essential \
+    curl \
+    git \
+    pkg-config \
+    cmake \
+    make \
+    ca-certificates \
+    dbus \
+    gnupg \
+    wget \
+    unzip \
+    && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user
-RUN groupadd -r devuser && useradd -r -g devuser -d /home/devuser -s /bin/bash devuser &&     mkdir -p /home/devuser && chown -R devuser:devuser /home/devuser
+RUN groupadd -r devuser && useradd -r -g devuser -d /home/devuser -s /bin/bash devuser && \
+    mkdir -p /home/devuser && chown -R devuser:devuser /home/devuser
 
-# ── Rust toolchain ─────────────────────────────────────────────
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-ENV PATH="/root/.cargo/bin:${PATH}"
+# ── Node.js 20 (LTS) via signed apt repository ─────────────────
+RUN mkdir -p /etc/apt/keyrings \
+    && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" > /etc/apt/sources.list.d/nodesource.list \
+    && apt-get update && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install -g npm@latest
 
-# Install Rust for non-root user as well
+# ── Rust toolchain (non-root user only) ────────────────────────
 USER devuser
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
 ENV PATH="/home/devuser/.cargo/bin:${PATH}"
-
-# ── Node.js 20 (LTS) ──────────────────────────────────────────
-USER root
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -     && apt-get install -y nodejs     && npm install -g npm@latest
-
-USER devuser
 
 # ── Working directory ──────────────────────────────────────────
 WORKDIR /workspace
