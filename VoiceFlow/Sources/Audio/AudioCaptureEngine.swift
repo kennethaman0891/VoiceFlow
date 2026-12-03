@@ -67,10 +67,13 @@ final class AudioCaptureEngine: @unchecked Sendable {
         onVadEvent vadHandler: (@Sendable (VadEvent) -> Void)? = nil,
         silenceTimeoutSeconds: Double = 2.0
     ) throws {
-        onLevel = levelHandler
-        onVad = vadHandler
+        let alreadyRunning = stateQueue.sync {
+            onLevel = levelHandler
+            onVad = vadHandler
+            return running
+        }
         vadDetector.setSilenceTimeout(silenceTimeoutSeconds)
-        if isRunning { return }
+        if alreadyRunning { return }
         try installTapAndStart()
     }
 
@@ -129,6 +132,8 @@ final class AudioCaptureEngine: @unchecked Sendable {
             running = false
             convertedSamples.removeAll(keepingCapacity: false)
             ring.reset()
+            onLevel = nil
+            onVad = nil
         }
     }
 
@@ -206,21 +211,19 @@ final class AudioCaptureEngine: @unchecked Sendable {
         }
 
         let chunk = Array(UnsafeBufferPointer(start: channelData, count: Int(output.frameLength)))
-        let capturing = captureFlag.withLock { $0 }
+        let level = min(Self.rmsLevel(of: buffer) * 4, 1)
         stateQueue.async {
             self.ring.write(chunk)
-            if capturing {
-                self.convertedSamples.append(contentsOf: chunk)
+            guard self.captureFlag.withLock({ $0 }) else { return }
+            self.convertedSamples.append(contentsOf: chunk)
+            let levelHandler = self.onLevel
+            let vadHandler = self.onVad
+            if let levelHandler {
+                levelHandler(level)
             }
-        }
-
-        guard capturing else { return }
-
-        if let onLevel {
-            onLevel(min(Self.rmsLevel(of: buffer) * 4, 1))
-        }
-        if let onVad, let event = vadDetector.processFrame(chunk) {
-            onVad(event)
+            if let vadHandler, let event = self.vadDetector.processFrame(chunk) {
+                vadHandler(event)
+            }
         }
     }
 
