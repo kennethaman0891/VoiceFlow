@@ -31,10 +31,15 @@
   var MODEL_ID = 'whisper-tiny.en';
   var MODEL_PROBE = './models/whisper-tiny.en/config.json';
 
-  var NOT_INSTALLED =
-    'Offline dictation model not installed yet — run ' +
-    '<code>./setup-offline-stt.sh</code> (one-time, ~40&nbsp;MB) to enable ' +
-    'on-device transcription. Everything else on the page works without it.';
+  function buildNotInstalledNote() {
+    var frag = document.createDocumentFragment();
+    frag.appendChild(document.createTextNode('Offline dictation model not installed yet — run '));
+    var code = document.createElement('code');
+    code.textContent = './setup-offline-stt.sh';
+    frag.appendChild(code);
+    frag.appendChild(document.createTextNode(' (one-time, ~40\u00A0MB) to enable on-device transcription. Everything else on the page works without it.'));
+    return frag;
+  }
 
   var reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   var isMobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
@@ -50,7 +55,8 @@
   // Audio graph
   var audioCtx = null, mediaStream = null, sourceNode = null,
       processor = null, analyser = null, muteGain = null;
-  var pcmChunks = [], recordRate = 16000;
+  var pcmChunks = [], recordRate = 16000, recordedSamples = 0;
+  var MAX_RECORDING_SECONDS = 600; // 10-minute cap to bound memory usage
 
   // ---------------------------------------------------------------------------
   // UI helpers
@@ -61,8 +67,17 @@
     statusEl.className = 'demo-status' + (cls ? ' ' + cls : '');
   }
   function setLabel(text) { if (recordLabel) recordLabel.textContent = text; }
-  function showNote(html) { if (!noteEl) return; noteEl.innerHTML = html; noteEl.hidden = false; }
-  function hideNote() { if (!noteEl) return; noteEl.hidden = true; noteEl.innerHTML = ''; }
+  function showNote(content) {
+    if (!noteEl) return;
+    noteEl.textContent = '';
+    if (content && typeof content === 'object' && content.nodeType) {
+      noteEl.appendChild(content);
+    } else {
+      noteEl.textContent = String(content == null ? '' : content);
+    }
+    noteEl.hidden = false;
+  }
+  function hideNote() { if (!noteEl) return; noteEl.hidden = true; noteEl.textContent = ''; }
 
   // User-generated text goes in via textContent — never innerHTML — so it can
   // never be interpreted as markup.
@@ -149,9 +164,17 @@
       // host) and works across browsers for a short dictation clip.
       processor = audioCtx.createScriptProcessor(4096, 1, 1);
       pcmChunks = [];
+      recordedSamples = 0;
+      var maxSamples = recordRate * MAX_RECORDING_SECONDS;
       processor.onaudioprocess = function (e) {
         if (!recording) return;
-        pcmChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+        var chunk = new Float32Array(e.inputBuffer.getChannelData(0));
+        if (recordedSamples + chunk.length > maxSamples) {
+          if (!busy) onRecordClick();
+          return;
+        }
+        recordedSamples += chunk.length;
+        pcmChunks.push(chunk);
       };
       sourceNode.connect(processor);
       // Route the processor to a muted gain node so it pulls audio without
@@ -273,7 +296,7 @@
     busy = true;
     hideNote();
     probeAssets().then(function (ready) {
-      if (!ready) { showNote(NOT_INSTALLED); setStatus('Model not installed yet.'); busy = false; return; }
+      if (!ready) { showNote(buildNotInstalledNote()); setStatus('Model not installed yet.'); busy = false; return; }
       if (!micSupported()) { setStatus('This browser can\'t access the microphone.', 'is-error'); busy = false; return; }
       if (!window.isSecureContext) { setStatus('Serve the site over https or localhost to use the mic.', 'is-error'); busy = false; return; }
 
@@ -285,7 +308,7 @@
         setStatus('Loading model… first run only');
         loadStep = ensureASR().catch(function (e) {
           console.warn('[VoiceFlow] model load failed:', e);
-          showNote(NOT_INSTALLED);
+          showNote(buildNotInstalledNote());
           setStatus('Couldn\'t load the local model.', 'is-error');
           throw e;
         });
@@ -469,7 +492,7 @@
   // Proactively let people know if setup hasn't been run yet.
   (window.requestIdleCallback || function (fn) { setTimeout(fn, 400); })(function () {
     probeAssets().then(function (ready) {
-      if (!ready) { showNote(NOT_INSTALLED); setStatus('Model not installed yet.'); }
+      if (!ready) { showNote(buildNotInstalledNote()); setStatus('Model not installed yet.'); }
     });
   });
 

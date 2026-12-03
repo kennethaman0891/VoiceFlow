@@ -4,12 +4,13 @@
     <meta charset="UTF-8">
     <!-- Strict, same-origin-only policy. 'wasm-unsafe-eval' is required by the
          on-device Whisper (WebAssembly); blob:/worker-src cover the audio + ONNX
-         worker. No remote origins are permitted anywhere. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors *">
-    <meta http-equiv="X-Frame-Options" content="ALLOWALL">
-    <meta http-equiv="X-Content-Type-Options" content="nosniff">
+         worker. No remote origins are permitted anywhere.
+         Note: X-Frame-Options, X-Content-Type-Options, frame-ancestors, and
+         Permissions-Policy (e.g. Permissions-Policy: microphone=(self)) must be
+         configured as HTTP response headers on the web server/CDN rather than
+         via <meta> tags. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self'; object-src 'none'; base-uri 'self'">
     <meta name="referrer" content="strict-origin-when-cross-origin">
-    <meta http-equiv="Permissions-Policy" content="microphone=(), camera=(), geolocation=(), payment=(), usb=()">
 
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>VoiceFlow — Offline Speech-to-Text & Voice Dictation App (macOS, Windows, Linux)</title>
@@ -171,7 +172,7 @@
                             Runs fully offline · no account
                         </span>
                         <h1>Speak.<br>It <span class="flow-text">types.</span></h1>
-                        <p class="lead">VoiceFlow turns your voice into text right on your device. The dictation model runs locally — in this browser and in the desktop app — so your audio never touches a server. There is no server.</p>
+                        <p class="lead">VoiceFlow turns your voice into text right on your device. The dictation model runs locally — in this browser and in the desktop app — so your audio never touches a server in the browser demo or default desktop mode. Optional Groq streaming and self-hosted Docker/Ollama backends are strictly opt-in in the desktop app.</p>
                         <div class="cta-row">
                             <a class="btn btn-primary" href="#download">Download for macOS &amp; Windows</a>
                             <button class="btn btn-secondary" id="heroDemoBtn" type="button">
@@ -241,7 +242,7 @@
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
                     </div>
                     <h3>Private by design</h3>
-                    <p>Audio is processed locally and discarded when it's done. Nothing is uploaded, logged, or sent to a third party — there's no backend to send it to.</p>
+                    <p>Audio is processed locally and discarded when it's done. Nothing is uploaded, logged, or sent to a third party by default — optional Groq streaming or self-hosted Docker/Ollama backends are strictly opt-in in the desktop app.</p>
                 </article>
                 <article class="f-card">
                     <div class="f-icon" aria-hidden="true">
@@ -265,8 +266,8 @@
                     <ul class="mic-features">
                         <li><strong>16 kHz mono</strong> — optimized sample rate for Whisper tiny.en</li>
                         <li><strong>Auto-detect voice</strong> — records only when you speak, silences are skipped</li>
-                        <li><strong>Global shortcut</strong> — ⌘⇧V (macOS) / Ctrl+Shift+V (Windows) from anywhere</li>
-                        <li><strong>Streaming mode</strong> — optional Groq API for sub-second latency</li>
+                        <li><strong>Global shortcut</strong> — Option+Space (macOS) / Ctrl+Space (Windows/Linux) from anywhere</li>
+                        <li><strong>Streaming mode</strong> — optional Groq API or self-hosted Docker/Ollama backend (opt-in in desktop app; off by default)</li>
                         <li><strong>Smart editing</strong> — filler-word removal and auto-formatting built in</li>
                     </ul>
                     <a class="btn btn-primary" href="#download">Get VoiceFlow</a>
@@ -323,7 +324,7 @@
                         </div>
                     </div>
                     <ul class="download-features">
-                        <li>Menu-bar dictation (⌘⇧V)</li>
+                        <li>Menu-bar dictation (Option+Space)</li>
                         <li>On-device Whisper.cpp — no cloud</li>
                         <li>Types into any app</li>
                         <li>History stays on your Mac</li>
@@ -345,7 +346,7 @@
                         </div>
                     </div>
                     <ul class="download-features">
-                        <li>System-tray dictation (Ctrl+Shift+V)</li>
+                        <li>System-tray dictation (Ctrl+Space)</li>
                         <li>On-device Whisper.cpp — no cloud</li>
                         <li>Types into any app</li>
                         <li>Local model, nothing uploaded</li>

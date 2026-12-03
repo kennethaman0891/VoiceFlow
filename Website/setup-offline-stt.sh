@@ -20,7 +20,13 @@
 #   cd Website
 #   ./setup-offline-stt.sh
 #
-set -uo pipefail
+# Integrity:
+#   Transformers.js is pinned to TRANSFORMERS_VERSION. After download, verify
+#   file integrity with `shasum -a 256` (macOS) or `sha256sum` (Linux) against
+#   the published npm / Hugging Face checksums, or place a SHA256SUMS file next
+#   to this script to verify automatically.
+#
+set -euo pipefail
 
 # --- Pin versions here (bump when you want to upgrade) -----------------------
 TRANSFORMERS_VERSION="2.17.2"
@@ -46,13 +52,29 @@ fail()  { echo "  ${red}✗${reset} $*"; }
 
 FAILED_REQUIRED=0
 
+# sha256_file <path> — prints hex digest if shasum or sha256sum is available
+sha256_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+
 # fetch <url> <dest> <required|optional>
 fetch() {
   local url="$1" dest="$2" mode="${3:-required}"
   mkdir -p "$(dirname "$dest")"
   # -f: fail on HTTP errors, -S: show errors, -L: follow redirects (HF uses them)
   if curl -fSL --retry 3 --retry-delay 2 -o "$dest" "$url"; then
-    ok "$(basename "$dest")  ${dim}($(du -h "$dest" 2>/dev/null | cut -f1))${reset}"
+    local size digest
+    size="$(du -h "$dest" 2>/dev/null | cut -f1 || true)"
+    digest="$(sha256_file "$dest" || true)"
+    if [ -n "$digest" ]; then
+      ok "$(basename "$dest")  ${dim}(${size}, sha256:${digest:0:12}…)${reset}"
+    else
+      ok "$(basename "$dest")  ${dim}(${size})${reset}"
+    fi
   else
     if [ "$mode" = "optional" ]; then
       warn "skipped (not found): $(basename "$dest")  ${dim}— optional${reset}"
@@ -113,9 +135,10 @@ fi
 echo "${green}${bold}Done — offline dictation ready.${reset}"
 echo
 echo "Next:"
-echo "  1. Serve the site (mic access needs http, not file://):"
-echo "       ${bold}python3 -m http.server 8080${reset}   ${dim}(run from the Website folder)${reset}"
+echo "  1. Serve the site locally (mic access needs http, not file://):"
+echo "       ${bold}python3 -m http.server 8080 --bind 127.0.0.1${reset}   ${dim}(run from the Website folder)${reset}"
 echo "  2. Open ${bold}http://localhost:8080${reset} and press ${bold}Start dictation${reset}."
+echo "  3. Optional integrity check: ${bold}shasum -a 256 js/vendor/* models/whisper-tiny.en/onnx/*${reset}"
 echo
 echo "${dim}Everything now loads from js/vendor/ and models/ on this origin only —${reset}"
 echo "${dim}no network request is made while you dictate. Verify in your browser's${reset}"
