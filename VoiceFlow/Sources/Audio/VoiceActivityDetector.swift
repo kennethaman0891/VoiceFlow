@@ -1,5 +1,6 @@
 import Foundation
 import Accelerate
+import os
 
 // MARK: - VadEvent
 
@@ -33,25 +34,38 @@ public struct VadConfig: Sendable {
 // MARK: - VoiceActivityDetector
 
 public final class VoiceActivityDetector: @unchecked Sendable {
-    public var config: VadConfig
-    private var noiseFloor: Float = 0.005
-    private var hasSpoken: Bool = false
-    private var silenceDuration: Double = 0.0
-    private var lastFrameTime: Date?
+    private struct State: Sendable {
+        var config: VadConfig
+        var noiseFloor: Float = 0.005
+        var hasSpoken: Bool = false
+        var silenceDuration: Double = 0.0
+        var lastFrameTime: Date?
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+
+    public var config: VadConfig {
+        get { state.withLock { $0.config } }
+        set { state.withLock { $0.config = newValue } }
+    }
 
     public init(config: VadConfig = VadConfig()) {
-        self.config = config
+        self.state = OSAllocatedUnfairLock(initialState: State(config: config))
     }
 
     public func reset() {
-        noiseFloor = 0.005
-        hasSpoken = false
-        silenceDuration = 0.0
-        lastFrameTime = nil
+        state.withLock { s in
+            s.noiseFloor = 0.005
+            s.hasSpoken = false
+            s.silenceDuration = 0.0
+            s.lastFrameTime = nil
+        }
     }
 
     public func setSilenceTimeout(_ seconds: Double) {
-        config.silenceTimeoutSeconds = max(0.5, seconds)
+        state.withLock { s in
+            s.config.silenceTimeoutSeconds = max(0.5, seconds)
+        }
     }
 
     /// Process a frame of 16 kHz Float32 samples and returns any triggered VAD event.
@@ -59,43 +73,46 @@ public final class VoiceActivityDetector: @unchecked Sendable {
         guard !samples.isEmpty else { return nil }
 
         // Compute RMS using Accelerate vDSP
-        var rms: Float = 0.0
-        vDSP_rmsqv(samples, 1, &rms, vDSP_Length(samples.count))
+        var rmsRaw: Float = 0.0
+        vDSP_rmsqv(samples, 1, &rmsRaw, vDSP_Length(samples.count))
+        let rms = rmsRaw
 
         let now = Date()
-        let dt = lastFrameTime.map { now.timeIntervalSince($0) } ?? (Double(samples.count) / config.sampleRate)
-        lastFrameTime = now
+        return state.withLock { s in
+            let dt = s.lastFrameTime.map { now.timeIntervalSince($0) } ?? (Double(samples.count) / s.config.sampleRate)
+            s.lastFrameTime = now
 
-        let activeThreshold = max(config.speechThreshold, noiseFloor * 2.2)
+            let activeThreshold = max(s.config.speechThreshold, s.noiseFloor * 2.2)
 
-        if rms > activeThreshold {
-            // Speech detected
-            silenceDuration = 0.0
-            if !hasSpoken {
-                hasSpoken = true
-                return .speechStarted
+            if rms > activeThreshold {
+                // Speech detected
+                s.silenceDuration = 0.0
+                if !s.hasSpoken {
+                    s.hasSpoken = true
+                    return .speechStarted
+                }
+                return nil
+            } else {
+                // Update adaptive background noise floor
+                s.noiseFloor = s.noiseFloor * (1.0 - s.config.noiseFloorSmoothing) + rms * s.config.noiseFloorSmoothing
+
+                // Only track silence auto-stop after user has actually begun speaking
+                guard s.hasSpoken else { return nil }
+
+                s.silenceDuration += dt
+
+                if s.silenceDuration >= s.config.silenceTimeoutSeconds {
+                    // Truncate 80% of silence timeout window to eliminate trailing dead air
+                    let trailingSilence = s.config.silenceTimeoutSeconds * 0.8
+                    return .silenceTimeout(trailingSilenceSeconds: trailingSilence)
+                } else if s.silenceDuration >= 0.3 {
+                    let remaining = max(0, s.config.silenceTimeoutSeconds - s.silenceDuration)
+                    let progress = min(1.0, s.silenceDuration / s.config.silenceTimeoutSeconds)
+                    return .silenceCountdown(remainingSeconds: remaining, progress: progress)
+                }
+
+                return nil
             }
-            return nil
-        } else {
-            // Update adaptive background noise floor
-            noiseFloor = noiseFloor * (1.0 - config.noiseFloorSmoothing) + rms * config.noiseFloorSmoothing
-
-            // Only track silence auto-stop after user has actually begun speaking
-            guard hasSpoken else { return nil }
-
-            silenceDuration += dt
-
-            if silenceDuration >= config.silenceTimeoutSeconds {
-                // Truncate 80% of silence timeout window to eliminate trailing dead air
-                let trailingSilence = config.silenceTimeoutSeconds * 0.8
-                return .silenceTimeout(trailingSilenceSeconds: trailingSilence)
-            } else if silenceDuration >= 0.3 {
-                let remaining = max(0, config.silenceTimeoutSeconds - silenceDuration)
-                let progress = min(1.0, silenceDuration / config.silenceTimeoutSeconds)
-                return .silenceCountdown(remainingSeconds: remaining, progress: progress)
-            }
-
-            return nil
         }
     }
 
