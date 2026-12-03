@@ -10,7 +10,7 @@ services:
     ports:
     - 127.0.0.1:11434:11434
     volumes:
-    - voiceflow-ollama-data:/root/.ollama/models
+    - voiceflow-ollama-data:/home/ollama/.ollama
     restart: unless-stopped
     healthcheck:
       test:
@@ -90,7 +90,7 @@ services:
     - type: bind
       source: ./scripts
       target: /workspace/scripts
-    - voiceflow-cargo-cache:/root/.cargo/registry
+    - voiceflow-cargo-cache:/home/devuser/.cargo/registry
     - voiceflow-npm-cache:/workspace/tauri-app/node_modules
     - voiceflow-models:/workspace/tauri-app/src-tauri/models
     - voiceflow-dist:/workspace/tauri-app/dist
