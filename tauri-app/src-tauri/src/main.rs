@@ -1,5 +1,4 @@
 mod audio;
-mod cleanup;
 mod hardware;
 mod history;
 mod input;
@@ -62,7 +61,10 @@ fn with_app_data<F, R>(f: F) -> R
 where
     F: FnOnce(&mut AppStateInternal) -> R,
 {
-    let mut data = APP_DATA.lock().unwrap();
+    let mut data = APP_DATA.lock().unwrap_or_else(|poisoned| {
+        log::warn!("APP_DATA mutex was poisoned; recovering inner state");
+        poisoned.into_inner()
+    });
     if data.is_none() {
         let _ = data.insert(AppStateInternal {
             recorder: None,
@@ -294,7 +296,7 @@ fn start_capture(app: &tauri::AppHandle, hands_free: bool) -> Result<(), String>
     };
 
     let app_cb = app.clone();
-    with_app_data(|d| {
+    let (vad, hands) = with_app_data(|d| {
         d.session.fetch_add(1, Ordering::SeqCst);
         d.commit_gate.store(false, Ordering::SeqCst);
         d.hands_free.store(hands_free, Ordering::SeqCst);
@@ -304,94 +306,105 @@ fn start_capture(app: &tauri::AppHandle, hands_free: bool) -> Result<(), String>
             d.last_external_pid = Some(target);
         }
         {
-            let mut vad = d.vad.lock().unwrap();
+            let mut vad = d.vad.lock().unwrap_or_else(|e| e.into_inner());
             vad.reset();
             vad.set_silence_timeout_ms(timeout_ms);
         }
+        (Arc::clone(&d.vad), Arc::clone(&d.hands_free))
+    });
 
-        let mut recorder = AudioRecorder::new().map_err(|e| e.to_string())?;
-        let vad = Arc::clone(&d.vad);
-        let hands = Arc::clone(&d.hands_free);
-        let app_level = app_cb.clone();
-        let app_vad = app_cb.clone();
-        let level_meter = Arc::new(Mutex::new(LevelMeter::new()));
+    // Perform CoreAudio device/stream setup outside the APP_DATA mutex.
+    let mut recorder = AudioRecorder::new().map_err(|e| e.to_string())?;
+    let app_level = app_cb.clone();
+    let app_vad = app_cb.clone();
+    let level_meter = Arc::new(Mutex::new(LevelMeter::new()));
 
-        recorder.set_chunk_callback(Arc::new(move |chunk: &[f32]| {
-            if chunk.is_empty() {
-                return;
+    recorder.set_chunk_callback(Arc::new(move |chunk: &[f32]| {
+        if chunk.is_empty() {
+            return;
+        }
+        let levels = level_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(chunk);
+        if let Some(levels) = levels {
+            let _ = app_level.emit("audio_levels", levels);
+        }
+
+        let event = vad
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .process_frame(chunk);
+        let Some(event) = event else {
+            return;
+        };
+        match &event {
+            VadEvent::SilenceCountdown {
+                remaining_ms,
+                progress,
+            } if hands.load(Ordering::SeqCst) => {
+                let _ = app_vad.emit(
+                    "vad_countdown",
+                    serde_json::json!({
+                        "remaining_ms": remaining_ms,
+                        "progress": progress,
+                        "active": true
+                    }),
+                );
             }
-            let levels = level_meter.lock().unwrap().push(chunk);
-            if let Some(levels) = levels {
-                let _ = app_level.emit("audio_levels", levels);
+            VadEvent::SpeechStarted | VadEvent::Speaking { .. } => {
+                let _ = app_vad.emit(
+                    "vad_countdown",
+                    serde_json::json!({
+                        "remaining_ms": 0,
+                        "progress": 0.0,
+                        "active": false
+                    }),
+                );
             }
-
-            let event = vad.lock().unwrap().process_frame(chunk);
-            let Some(event) = event else {
-                return;
-            };
-            match &event {
-                VadEvent::SilenceCountdown {
-                    remaining_ms,
-                    progress,
-                } if hands.load(Ordering::SeqCst) => {
-                    let _ = app_vad.emit(
-                        "vad_countdown",
-                        serde_json::json!({
-                            "remaining_ms": remaining_ms,
-                            "progress": progress,
-                            "active": true
-                        }),
-                    );
-                }
-                VadEvent::SpeechStarted | VadEvent::Speaking { .. } => {
-                    let _ = app_vad.emit(
-                        "vad_countdown",
-                        serde_json::json!({
-                            "remaining_ms": 0,
-                            "progress": 0.0,
-                            "active": false
-                        }),
-                    );
-                }
-                VadEvent::ConfirmedSilence { .. } if hands.load(Ordering::SeqCst) => {
-                    let app_stop = app_vad.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let action =
-                            with_app_data(|d| d.coordinator.lock().unwrap().on_silence_stop());
-                        apply_action(&app_stop, action);
+            VadEvent::ConfirmedSilence { .. } if hands.load(Ordering::SeqCst) => {
+                let app_stop = app_vad.clone();
+                tauri::async_runtime::spawn(async move {
+                    let action = with_app_data(|d| {
+                        d.coordinator
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .on_silence_stop()
                     });
-                }
-                VadEvent::InitialTimeout if hands.load(Ordering::SeqCst) => {
-                    let app_stop = app_vad.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let enough = with_app_data(|d| {
-                            d.recorder
-                                .as_ref()
-                                .map(|recorder| recorder.captured_len())
-                                .unwrap_or(0)
-                                >= 4_800
-                        });
-                        let action = with_app_data(|d| {
-                            let mut coordinator = d.coordinator.lock().unwrap();
-                            if enough {
-                                coordinator.on_silence_stop()
-                            } else {
-                                coordinator.on_silence_cancel()
-                            }
-                        });
-                        apply_action(&app_stop, action);
-                    });
-                }
-                _ => {}
+                    apply_action(&app_stop, action);
+                });
             }
-        }));
+            VadEvent::InitialTimeout if hands.load(Ordering::SeqCst) => {
+                let app_stop = app_vad.clone();
+                tauri::async_runtime::spawn(async move {
+                    let enough = with_app_data(|d| {
+                        d.recorder
+                            .as_ref()
+                            .map(|recorder| recorder.captured_len())
+                            .unwrap_or(0)
+                            >= 4_800
+                    });
+                    let action = with_app_data(|d| {
+                        let mut coordinator = d.coordinator.lock().unwrap_or_else(|e| e.into_inner());
+                        if enough {
+                            coordinator.on_silence_stop()
+                        } else {
+                            coordinator.on_silence_cancel()
+                        }
+                    });
+                    apply_action(&app_stop, action);
+                });
+            }
+            _ => {}
+        }
+    }));
 
-        recorder
-            .start_recording(device)
-            .map_err(|e| format!("Microphone unavailable: {e}"))?;
+    recorder
+        .start_recording(device)
+        .map_err(|e| format!("Microphone unavailable: {e}"))?;
+    with_app_data(|d| {
         d.recorder = Some(recorder);
-        Ok::<(), String>(())
-    })?;
+    });
 
     register_session_escape(app);
     let session_id = current_session();
@@ -645,14 +658,25 @@ async fn get_models() -> Vec<model::manager::ModelInfo> {
 #[tauri::command]
 async fn download_model(
     app: tauri::AppHandle,
-    url: String,
-    filename: String,
-    expected_sha256: Option<String>,
+    model_id: String,
 ) -> Result<PathBuf, String> {
+    let info = ModelManager::find_whisper_model(&model_id)
+        .ok_or_else(|| format!("Unknown model: {model_id}"))?;
+    let expected_sha = info.sha256.as_deref().ok_or_else(|| {
+        format!(
+            "Model {} is disabled because its SHA-256 checksum is not verified",
+            info.name
+        )
+    })?;
     let progress_app = app.clone();
-    ModelManager::download_model(&url, &filename, expected_sha256.as_deref(), Some(move |progress| {
-        let _ = progress_app.emit("model_download_progress", progress);
-    }))
+    ModelManager::download_model(
+        &info.url,
+        &info.filename,
+        Some(expected_sha),
+        Some(move |progress| {
+            let _ = progress_app.emit("model_download_progress", progress);
+        }),
+    )
     .await
     .map_err(|err| err.to_string())
 }
@@ -903,7 +927,7 @@ fn update_settings(app: tauri::AppHandle, settings: AppSettings) -> Result<(), S
     settings
         .replacements
         .retain(|row| !row.from.trim().is_empty() && !row.to.trim().is_empty());
-    settings.save();
+    settings.save()?;
     with_state(|s| *s.settings.lock().unwrap() = settings.clone());
     with_app_data(|d| {
         d.vad
@@ -1077,12 +1101,6 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_os::init())
         .setup(|app| {
             let profile = HardwareProfiler::detect();
             log::info!(
@@ -1097,7 +1115,9 @@ fn main() {
             if !saved {
                 settings.whisper_model = profile.recommended_model_id.clone();
                 settings.cleanup_model = "off".into();
-                settings.save();
+                if let Err(err) = settings.save() {
+                    log::warn!("Failed to save initial settings: {err}");
+                }
             }
             with_state(|s| *s.settings.lock().unwrap() = settings.clone());
             with_app_data(|d| {
